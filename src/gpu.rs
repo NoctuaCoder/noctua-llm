@@ -1,52 +1,49 @@
-//! GPU auto-detection for llama.cpp --n-gpu-layers
-//!
-//! Returns the recommended number of GPU layers to offload.
-//! -1 means "auto": we probe the system and return a sensible default.
+//! GPU detection for --n-gpu-layers.
+//! Conservative: we only claim GPU support when we can confirm the
+//! llama-cli binary was actually compiled with that backend.
 
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpuBackend {
-    Cuda,
-    Metal,   // macOS
-    Vulkan,
-    None,
-}
+pub enum GpuBackend { Cuda, Metal, Vulkan, None }
 
-pub fn detect_backend() -> GpuBackend {
-    // macOS: Metal is always available on Apple Silicon / recent AMD GPUs
+/// Detect which GPU backend the *running* llama-cli supports.
+/// Falls back to None if uncertain.
+pub fn detect_backend(llama_bin: &str) -> GpuBackend {
+    // Ask llama-cli to print its build info; look for backend tags.
+    let help = run_help(llama_bin);
+
     #[cfg(target_os = "macos")]
-    {
+    if help.contains("Metal") || help.contains("metal") {
         return GpuBackend::Metal;
     }
 
-    // Linux / Windows: try nvidia-smi first, then vulkaninfo
-    if has_nvidia_gpu() {
-        return GpuBackend::Cuda;
+    if help.contains("CUDA") || help.contains("cuda") || has_nvidia_smi() {
+        // Only claim CUDA if the binary knows about it
+        if help.contains("CUDA") || help.contains("cuda") {
+            return GpuBackend::Cuda;
+        }
     }
-    if has_vulkan() {
+
+    if help.contains("Vulkan") || help.contains("vulkan") {
         return GpuBackend::Vulkan;
     }
 
     GpuBackend::None
 }
 
-/// Resolve `--n-gpu-layers` value.
-/// * `requested == -1`  → auto-detect: full offload if GPU found, 0 otherwise
-/// * `requested >= 0`   → honour as-is
-pub fn resolve_gpu_layers(requested: i32) -> i32 {
-    if requested >= 0 {
-        return requested;
-    }
-    match detect_backend() {
+/// Resolve --n-gpu-layers value.
+/// -1 = auto (full offload if GPU found), >=0 = honour as-is.
+pub fn resolve_gpu_layers(requested: i32, llama_bin: &str) -> i32 {
+    if requested >= 0 { return requested; }
+    match detect_backend(llama_bin) {
         GpuBackend::None => 0,
-        // 999 is the llama.cpp convention for "offload all layers"
-        _ => 999,
+        _                => 999,
     }
 }
 
-pub fn backend_label(backend: GpuBackend) -> &'static str {
-    match backend {
+pub fn backend_label(b: GpuBackend) -> &'static str {
+    match b {
         GpuBackend::Cuda   => "CUDA (NVIDIA)",
         GpuBackend::Metal  => "Metal (Apple)",
         GpuBackend::Vulkan => "Vulkan",
@@ -54,31 +51,25 @@ pub fn backend_label(backend: GpuBackend) -> &'static str {
     }
 }
 
-// ── probes ───────────────────────────────────────────────────────────────────
+// ─ internal helpers ───────────────────────────────────────────────────────────
 
-fn has_nvidia_gpu() -> bool {
-    Command::new("nvidia-smi")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+fn run_help(bin: &str) -> String {
+    // `llama-cli --help` prints build flags including CUDA/Metal/Vulkan
+    Command::new(bin)
+        .arg("--help")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map(|o| {
+            let mut s = String::from_utf8_lossy(&o.stdout).to_string();
+            s.push_str(&String::from_utf8_lossy(&o.stderr));
+            s
+        })
+        .unwrap_or_default()
 }
 
-fn has_vulkan() -> bool {
-    // Try vulkaninfo; if not installed try checking /dev/dri on Linux
-    if Command::new("vulkaninfo")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return std::path::Path::new("/dev/dri").exists();
-    }
-    false
+fn has_nvidia_smi() -> bool {
+    Command::new("nvidia-smi")
+        .stdout(Stdio::null()).stderr(Stdio::null())
+        .status().map(|s| s.success()).unwrap_or(false)
 }
