@@ -7,7 +7,7 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 
 ## Status
 
-Early prototype — functional CLI and local API server. Built on top of `llama.cpp` as the inference engine.
+Early prototype — functional CLI and local API server with **streaming SSE support**. Built on top of `llama.cpp` as the inference engine.
 
 ## Features
 
@@ -15,6 +15,7 @@ Early prototype — functional CLI and local API server. Built on top of `llama.
 - 📝 **Run** one-shot inference from the terminal
 - 💬 **Chat** interactively with any GGUF model
 - 🌐 **Serve** a local OpenAI-compatible REST API
+- 🔴 **Streaming** token-by-token SSE on `/v1/completions` and `/v1/chat/completions`
 - ⚙️ **Config** file at `~/.config/voidkitty/config.toml`
 
 ## Installation
@@ -33,8 +34,6 @@ cargo build --release
 ### Download a model
 ```bash
 voidkitty-llm pull TheBloke/Mistral-7B-v0.1-GGUF/mistral-7b-v0.1.Q4_K_M.gguf
-# or with a direct URL
-voidkitty-llm pull my-model --url https://example.com/model.gguf
 ```
 
 ### List local models
@@ -50,8 +49,6 @@ voidkitty-llm run --model mistral-7b-v0.1.Q4_K_M.gguf --prompt "What is Rust?"
 ### Interactive chat
 ```bash
 voidkitty-llm chat --model mistral-7b-v0.1.Q4_K_M.gguf
-# you> Hello!
-# you> exit
 ```
 
 ### Local API server (OpenAI-compatible)
@@ -59,24 +56,43 @@ voidkitty-llm chat --model mistral-7b-v0.1.Q4_K_M.gguf
 voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf --port 8080
 ```
 
-Endpoints:
+#### Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET`  | `/health` | Health check |
-| `GET`  | `/v1/models` | List loaded model |
-| `POST` | `/v1/completions` | Text completion |
-| `POST` | `/v1/chat/completions` | Chat completion |
+| Method | Path | Stream? | Description |
+|--------|------|---------|-------------|
+| `GET`  | `/health` | — | Health check |
+| `GET`  | `/v1/models` | — | List loaded model |
+| `POST` | `/v1/completions` | ✅ `"stream": true` | Text completion |
+| `POST` | `/v1/chat/completions` | ✅ `"stream": true` | Chat completion |
 
-**Example request:**
+#### Non-streaming example
 ```bash
 curl http://localhost:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "Hello!"}], "max_tokens": 256}'
+```
+
+#### Streaming example (SSE)
+```bash
+curl -N http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
   -d '{
-    "messages": [{"role": "user", "content": "Hello!"}],
-    "max_tokens": 256
+    "messages": [{"role": "user", "content": "Tell me about Rust"}],
+    "max_tokens": 512,
+    "stream": true
   }'
 ```
+
+Each SSE event looks like:
+```
+data: {"id":"cmpl-...","object":"chat.completion.chunk","choices":[{"delta":{"content":"Rust"}}]}
+
+data: {"id":"cmpl-...","object":"chat.completion.chunk","choices":[{"delta":{"content":" is"}}]}
+
+data: [DONE]
+```
+
+This format is **compatible with the OpenAI JS/Python SDKs** — just point `baseURL` to `http://localhost:8080/v1`.
 
 ### Configuration
 ```bash
@@ -84,8 +100,6 @@ voidkitty-llm config --llama-path /usr/local/bin/llama-cli
 voidkitty-llm config --models-dir ~/models
 voidkitty-llm config --show
 ```
-
-Config is stored at `~/.config/voidkitty/config.toml`.
 
 ## Project layout
 
@@ -102,7 +116,7 @@ Config is stored at `~/.config/voidkitty/config.toml`.
 │       ├── run.rs
 │       ├── pull.rs
 │       ├── chat.rs
-│       ├── serve.rs
+│       ├── serve.rs      ← streaming SSE lives here
 │       └── config_cmd.rs
 ├── models/
 └── scripts/
@@ -118,14 +132,16 @@ Config is stored at `~/.config/voidkitty/config.toml`.
 - [x] `chat` command (interactive mode)
 - [x] `serve` command (local OpenAI-compatible API)
 - [x] Config file (`~/.config/voidkitty/config.toml`)
-- [ ] Streaming responses (`/v1/completions` SSE)
+- [x] Streaming SSE (`stream: true` on completions + chat)
 - [ ] Multi-model server (load multiple models)
 - [ ] GPU auto-detection (`--n-gpu-layers`)
 - [ ] Web UI
 
 ## Notes
 
-This project uses `llama.cpp` as the inference engine rather than reimplementing model execution from scratch. The API is designed to be compatible with OpenAI's API shape so existing tooling can point to `http://localhost:8080` and work out of the box.
+This project uses `llama.cpp` as the inference engine rather than reimplementing model execution from scratch. The API is designed to be compatible with OpenAI's API shape so existing tooling (OpenAI SDK, LangChain, etc.) can point to `http://localhost:8080/v1` and work out of the box.
+
+When `stream: true`, the server spawns `llama-cli`, reads its stdout byte-by-byte, and emits one SSE `data:` event per character chunk — so the client sees tokens appearing in real time.
 
 ## Credits
 
