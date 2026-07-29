@@ -2,88 +2,153 @@
 
 A lightweight local LLM runtime manager built on top of `llama.cpp`.
 
-## Status
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://www.rust-lang.org)
 
-Early prototype — CLI is functional. Requires `llama.cpp` installed locally.
+## Features
 
-## Goals
+- 📥 **Smart pull** — `owner/repo` auto-selects the best GGUF; resumes interrupted downloads
+- 📝 **Run** one-shot inference from the terminal
+- 💬 **Chat** interactively in the terminal
+- 🌐 **Serve** local OpenAI-compatible REST API
+- 🔴 **Streaming** SSE token-by-token (`stream: true`)
+- 🖥️ **Web UI** at `http://localhost:8080/` with Markdown rendering
+- 🧠 **Multi-model** — load several GGUFs, switch per request via `"model"` field
+- ⚡ **GPU auto-detect** — reads `llama-cli --help` to confirm CUDA/Metal/Vulkan support
+- 💬 **Chat templates** — ChatML, Llama 2, Llama 3, Alpaca — auto-detected from filename
+- 🔥 **Hot model** (default) — managed `llama-server` pool; zero GGUF reload between requests
+- 🔀 **Proxy mode** — forward to a running `llama-server`
+- 🧵 **Per-request threads** — concurrent requests, no blocking
+- ⚙️ **Config** at `~/.config/voidkitty/config.toml`
 
-- Run local GGUF models through `llama.cpp`
-- Offer simple commands: `pull`, `list`, and `run`
-- Keep setup lightweight and Linux-friendly
-- Add a local REST API layer later
-
-## Requirements
-
-- [Rust](https://rustup.rs/) 1.70+
-- [`llama.cpp`](https://github.com/ggerganov/llama.cpp) compiled — the `llama-cli` binary must be in your PATH  
-  (or set `LLAMA_CLI_PATH=/path/to/llama-cli`)
-- A `.gguf` model file
-
-## Build
+## Installation
 
 ```bash
-git clone https://github.com/NoctuaCoder/voidkitty-llm-
+git clone https://github.com/NoctuaCoder/voidkitty-llm-.git
 cd voidkitty-llm-
 cargo build --release
-# binary at ./target/release/voidkitty-llm
+# binary: ./target/release/voidkitty-llm
 ```
+
+**Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed — `llama-cli` and `llama-server` in `$PATH`.
 
 ## Usage
 
-### Register a model
+### Pull a model
 
 ```bash
-voidkitty-llm pull /path/to/mistral-7b-instruct.gguf
-# → symlinks the file into ./models/
+# Auto-select best quantisation (Q4_K_M preferred)
+voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF
+
+# Pick a specific quant
+voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF --quant Q5_K_M
+
+# Exact filename
+voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
+
+# Direct URL
+voidkitty-llm pull any/repo --url https://example.com/model.gguf
 ```
 
-### List available models
+Interrupted downloads are **resumed automatically** — just run the same command again.
+
+### Serve — hot mode (default, recommended)
 
 ```bash
-voidkitty-llm list
-# Available models (1):
-#   mistral-7b-instruct.gguf
+voidkitty-llm serve --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
+# Starts a managed llama-server on a free port.
+# GGUF stays in memory — zero reload between requests.
+# → Web UI: http://localhost:8080
+# → API:    http://localhost:8080/v1
 ```
 
-### Run a model
+### Serve — multi-model
 
 ```bash
-voidkitty-llm run mistral-7b-instruct.gguf --prompt "Hello, who are you?"
-voidkitty-llm run mistral-7b-instruct.gguf --prompt "Explain Rust lifetimes" --max-tokens 512
+voidkitty-llm serve \
+  --model mistral-7b-v0.1.Q4_K_M.gguf \
+  --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
+# Each model gets its own llama-server process.
+# Switch in the Web UI dropdown or via the "model" field in the JSON body.
 ```
 
-### Override llama-cli path
+### Serve — disable hot mode
 
 ```bash
-LLAMA_CLI_PATH=~/llama.cpp/build/bin/llama-cli voidkitty-llm run ...
+voidkitty-llm serve --model model.gguf --no-hot
+# Spawns llama-cli per request — lower RAM, higher latency.
+```
+
+### Chat templates
+
+Auto-detected from the model filename:
+
+| Filename contains | Template |
+|---|---|
+| `llama-3`, `llama3` | Llama 3 |
+| `llama-2`, `codellama` | Llama 2 |
+| `mistral`, `qwen`, `phi-3`, `hermes`, `chatml` | ChatML |
+| everything else | ChatML (safe default) |
+
+### API endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET`  | `/` | Web UI |
+| `GET`  | `/health` | Health check |
+| `GET`  | `/v1/models` | List loaded models |
+| `POST` | `/v1/completions` | Text completion (`stream: true` ✅) |
+| `POST` | `/v1/chat/completions` | Chat (`stream: true` ✅) |
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="voidkitty")
+for chunk in client.chat.completions.create(
+    model="Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
+    messages=[{"role": "user", "content": "Hello!"}],
+    stream=True,
+):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
 ## Project layout
 
 ```text
-.
-├── Cargo.toml
-├── README.md
-├── src/
-│   └── main.rs
-├── models/       ← symlinks to your .gguf files live here
-└── scripts/
+src/
+├── main.rs
+├── cli.rs
+├── config.rs
+├── gpu.rs           ← honest GPU detection
+├── server_pool.rs   ← hot model: managed llama-server pool
+├── template.rs      ← ChatML / Llama 2 / Llama 3 / Alpaca
+└── commands/
+    ├── serve.rs        ← multi-model, threads, SSE, Web UI, proxy
+    ├── run.rs
+    ├── chat.rs
+    ├── pull.rs         ← smart download: auto-quant, resume
+    ├── list.rs
+    └── config_cmd.rs
 ```
 
 ## Roadmap
 
-- [x] Bootstrap Rust project
-- [x] Add CLI argument parsing (`clap`)
-- [x] `list` command — show available models
-- [x] `run` command — call `llama-cli` with prompt
-- [x] `pull` command — register a local .gguf file
-- [x] Auto-detect `llama-cli` in PATH / common locations
-- [ ] Download models from Hugging Face
-- [ ] Add local HTTP API
-- [ ] Config file (`~/.config/voidkitty-llm/config.toml`)
-- [ ] Shell completions
+- [x] CLI + all subcommands
+- [x] Streaming SSE (`stream: true`)
+- [x] GPU auto-detect (CUDA / Metal / Vulkan)
+- [x] Multi-model server + per-request model selection
+- [x] Chat templates (ChatML, Llama 2, Llama 3, Alpaca)
+- [x] Hot model — managed `llama-server` pool, zero GGUF reload
+- [x] Proxy mode (`--proxy` → external llama-server)
+- [x] Per-request threads (concurrent requests)
+- [x] SSE role only on first chunk (OpenAI-spec)
+- [x] Web UI with Markdown rendering
+- [x] Smart pull — auto-select GGUF from `owner/repo`, resume downloads
+- [ ] Persistent chat history (session files)
+- [ ] Model metadata in `list` (size, quant, template)
+- [ ] GGUF metadata reading (auto-detect template from model header)
+- [ ] One-click installer script
 
-## Notes
+## Credits
 
-This project uses `llama.cpp` as the inference engine rather than reimplementing model execution from scratch.
+- [llama.cpp](https://github.com/ggerganov/llama.cpp) — inference engine
+- [bartowski](https://huggingface.co/bartowski) / [TheBloke](https://huggingface.co/TheBloke) — GGUF quantizations

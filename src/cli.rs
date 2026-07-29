@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "voidkitty-llm", version = "0.8.0",
+#[command(name = "voidkitty-llm", version = "0.9.0",
           about = "A lightweight local LLM runtime manager built on top of llama.cpp")]
 pub struct Cli {
     #[command(subcommand)]
@@ -31,10 +31,15 @@ pub enum Commands {
         #[arg(long, default_value_t = -1)]   gpu_layers: i32,
     },
 
-    /// Download a GGUF model from Hugging Face or a direct URL
+    /// Download a GGUF model from Hugging Face.
+    /// Accepts: owner/repo  |  owner/repo/filename.gguf  |  --url <direct-url>
     Pull {
+        /// Model identifier: owner/repo  or  owner/repo/filename.gguf
         model: String,
+        /// Override with a direct download URL
         #[arg(long)] url: Option<String>,
+        /// Preferred quantisation tag, e.g. Q5_K_M (auto-selects if omitted)
+        #[arg(long)] quant: Option<String>,
     },
 
     /// Start local API + Web UI
@@ -47,11 +52,9 @@ pub enum Commands {
         #[arg(long, default_value_t = 4096)]       ctx_size: u32,
         #[arg(long, default_value_t = 4)]          threads: u32,
         #[arg(long, default_value_t = -1)]         gpu_layers: i32,
-        /// Proxy to a running llama-server instead of managing one internally.
-        /// e.g. --proxy http://127.0.0.1:8081
+        /// Proxy to a running llama-server instead of managing one internally
         #[arg(long)] proxy: Option<String>,
-        /// Disable hot mode: spawn llama-cli per request instead of keeping
-        /// a llama-server process alive in memory. Slower but needs less RAM.
+        /// Disable hot mode: spawn llama-cli per request (slower, less RAM)
         #[arg(long, default_value_t = false)] no_hot: bool,
     },
 
