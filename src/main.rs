@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod config;
 
 use clap::Parser;
 use cli::{Cli, Commands};
@@ -12,8 +13,14 @@ fn main() {
         Commands::Run { model, prompt, ctx_size, threads } => {
             commands::run::run(&model, &prompt, ctx_size, threads);
         }
-        Commands::Pull { model } => {
-            commands::pull::run(&model);
+        Commands::Pull { model, url } => {
+            commands::pull::run(&model, url.as_deref());
+        }
+        Commands::Chat { model, ctx_size, threads } => {
+            commands::chat::run(&model, ctx_size, threads);
+        }
+        Commands::Config { llama_path, models_dir, show } => {
+            commands::config_cmd::run(llama_path.as_deref(), models_dir.as_deref(), show);
         }
     }
 }

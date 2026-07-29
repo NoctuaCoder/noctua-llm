@@ -1,29 +1,33 @@
 use colored::Colorize;
 use std::fs;
 use std::path::Path;
+use crate::config;
 
 pub fn run() {
-    let models_dir = Path::new("models");
+    let cfg = config::load();
+    let models_dir = cfg.models_dir.unwrap_or_else(|| "models".to_string());
+    let models_path = Path::new(&models_dir);
 
     println!("{}", "\n  voidkitty-llm — available models".cyan().bold());
     println!("{}", "  ─────────────────────────────────".dimmed());
 
-    if !models_dir.exists() {
+    if !models_path.exists() {
         println!(
-            "  {} No models/ directory found. Create one and add .gguf files.",
-            "!".yellow()
+            "  {} No models directory found at: {}",
+            "!".yellow(),
+            models_dir.yellow()
         );
         println!(
             "  {}",
-            "Tip: run `voidkitty-llm pull <model>` to download a model.".dimmed()
+            "Tip: run `voidkitty-llm pull owner/repo/model.gguf` to download a model.".dimmed()
         );
         return;
     }
 
-    let entries = match fs::read_dir(models_dir) {
+    let entries = match fs::read_dir(models_path) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("  {} Failed to read models/: {}", "error:".red(), err);
+            eprintln!("  {} Failed to read models dir: {}", "error:".red(), err);
             return;
         }
     };
@@ -42,15 +46,10 @@ pub fn run() {
     }
 
     if count == 0 {
-        println!(
-            "  {} No .gguf models found in models/",
-            "!".yellow()
-        );
+        println!("  {} No .gguf models found.", "!".yellow());
+        println!("  {}", "Tip: run `voidkitty-llm pull owner/repo/model.gguf`".dimmed());
     } else {
-        println!(
-            "\n  {} model(s) found.\n",
-            count.to_string().green()
-        );
+        println!("\n  {} model(s) found in {}\n", count.to_string().green(), models_dir.dimmed());
     }
 }
 
