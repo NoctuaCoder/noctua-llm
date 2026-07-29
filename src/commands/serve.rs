@@ -1,7 +1,10 @@
 //! HTTP server: multi-model, per-request threads, streaming SSE, Web UI.
-//! Two modes:
-//!   1. Direct spawn  — calls llama-cli per request (default)
-//!   2. Proxy mode    — forwards to a running llama-server (--proxy URL)
+//!
+//! Two inference modes (chosen at startup):
+//!   1. Hot mode  (default) — manages a llama-server process per model.
+//!      The GGUF stays in memory; zero reload between requests.
+//!   2. Direct spawn        — calls llama-cli per request (--no-hot flag).
+//!   3. Proxy mode          — forwards to an external llama-server (--proxy URL).
 
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
@@ -17,9 +20,10 @@ use uuid::Uuid;
 use crate::config;
 use crate::commands::run::resolve_llama_bin;
 use crate::gpu;
+use crate::server_pool::ServerPool;
 use crate::template::{ChatTemplate, Message};
 
-// ── Shapes ──────────────────────────────────────────────────────────────────
+// ── Shapes ───────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct CompletionReq {
@@ -40,12 +44,12 @@ struct ChatReq {
 struct ChatMsg { role: String, content: String }
 fn d512() -> u32 { 512 }
 
-// ── State ──────────────────────────────────────────────────────────────────────
+// ── State ─────────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct ModelEntry {
     name:       String,
-    model_path: String,
+    model_path: std::path::PathBuf,
     template:   ChatTemplate,
 }
 
@@ -56,16 +60,23 @@ struct AppState {
     ctx_size:      u32,
     threads:       u32,
     gpu_layers:    i32,
-    /// If Some(url), proxy all inference to a running llama-server
+    /// Hot mode: keeps llama-server alive between requests
+    pool:          Option<ServerPool>,
+    /// External proxy URL (skips pool and direct spawn)
     proxy_url:     Option<String>,
 }
 
-// ── Entry point ──────────────────────────────────────────────────────────────
+// ── Entry point ───────────────────────────────────────────────────────────────
 
 pub fn run(
-    models: &[String], host: &str, port: u16,
-    ctx_size: u32, threads: u32, gpu_layers: i32,
-    proxy: Option<String>,
+    models:    &[String],
+    host:      &str,
+    port:      u16,
+    ctx_size:  u32,
+    threads:   u32,
+    gpu_layers: i32,
+    proxy:     Option<String>,
+    hot:       bool,
 ) {
     let cfg        = config::load();
     let models_dir = cfg.models_dir.clone().unwrap_or_else(|| "models".to_string());
@@ -83,7 +94,7 @@ pub fn run(
         }
         model_map.insert(m.clone(), ModelEntry {
             name:       m.clone(),
-            model_path: path.to_str().unwrap().to_string(),
+            model_path: path,
             template:   ChatTemplate::detect(m),
         });
     }
@@ -99,23 +110,32 @@ pub fn run(
         std::process::exit(1);
     });
 
+    // Pool is active when --no-hot is NOT set and --proxy is NOT set
+    let pool = if hot && proxy.is_none() { Some(ServerPool::new()) } else { None };
+    let mode = match (&proxy, &pool) {
+        (Some(u), _)  => format!("proxy → {}", u),
+        (_, Some(_))  => "hot (llama-server per model)".to_string(),
+        _             => "direct spawn (llama-cli per request)".to_string(),
+    };
+
     let state = Arc::new(RwLock::new(AppState {
         models: model_map, default_model,
         llama_bin, ctx_size, threads,
         gpu_layers: layers,
+        pool,
         proxy_url: proxy.clone(),
     }));
 
-    print_banner(models, &addr, gpu::backend_label(backend), layers, proxy.as_deref());
+    print_banner(models, &addr, gpu::backend_label(backend), layers,
+                 proxy.as_deref(), &mode);
 
-    // Spawn one thread per incoming request for concurrency
     for mut request in server.incoming_requests() {
         let state = Arc::clone(&state);
         thread::spawn(move || handle(request, state));
     }
 }
 
-// ── Request handler (runs in its own thread) ───────────────────────────────
+// ── Request handler ───────────────────────────────────────────────────────────
 
 fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
     let method = request.method().clone();
@@ -128,7 +148,7 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
     } else { String::new() };
 
     match (method, url.as_str()) {
-        (Method::Get,  "/") | (Method::Get, "/ui") => {
+        (Method::Get, "/") | (Method::Get, "/ui") => {
             let st = state.read().unwrap();
             let opts: String = st.models.keys()
                 .map(|k| format!("<option value=\"{}\">{}</option>", k, k))
@@ -137,8 +157,9 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
             drop(st);
             respond_html(request, 200, &web_ui_html(&opts, &default));
         }
+
         (Method::Get, "/health") =>
-            respond_json(request, 200, &json!({ "status": "ok", "version": "0.7.0" })),
+            respond_json(request, 200, &json!({ "status": "ok", "version": "0.8.0" })),
 
         (Method::Get, "/v1/models") => {
             let st = state.read().unwrap();
@@ -149,16 +170,35 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
             respond_json(request, 200, &json!({ "object": "list", "data": data }));
         }
 
+        // ── POST /v1/completions ───────────────────────────────────────────────
         (Method::Post, "/v1/completions") => {
             match serde_json::from_str::<CompletionReq>(&body) {
                 Err(e) => respond_json(request, 400, &json!({ "error": e.to_string() })),
                 Ok(req) => {
                     let st = state.read().unwrap();
                     match resolve_model(&st, req.model.as_deref()) {
-                        None => respond_json(request, 404, &json!({ "error": "model not loaded" })),
+                        None => respond_json(request, 404,
+                            &json!({ "error": "model not loaded" })),
                         Some(entry) => {
                             if let Some(proxy) = &st.proxy_url {
                                 proxy_request(request, proxy, &body, false, req.stream);
+                            } else if let Some(pool) = &st.pool {
+                                // Hot path: proxy through managed llama-server
+                                let pool     = pool.clone();
+                                let name     = entry.name.clone();
+                                let mpath    = entry.model_path.clone();
+                                let lbin     = st.llama_bin.clone();
+                                let ctx      = st.ctx_size;
+                                let thr      = st.threads;
+                                let gpu      = st.gpu_layers;
+                                let stream   = req.stream;
+                                drop(st);
+                                match pool.get_or_start(&name, &mpath, &lbin, ctx, thr, gpu) {
+                                    Err(e) => respond_json(request, 503,
+                                        &json!({ "error": e })),
+                                    Ok(base_url) =>
+                                        proxy_request(request, &base_url, &body, false, stream),
+                                }
                             } else if req.stream {
                                 stream_sse(request, entry, &req.prompt, req.max_tokens,
                                     req.stop.as_deref(), false, &st);
@@ -177,26 +217,46 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
             }
         }
 
+        // ── POST /v1/chat/completions ─────────────────────────────────────────
         (Method::Post, "/v1/chat/completions") => {
             match serde_json::from_str::<ChatReq>(&body) {
                 Err(e) => respond_json(request, 400, &json!({ "error": e.to_string() })),
                 Ok(req) => {
                     let st = state.read().unwrap();
                     match resolve_model(&st, req.model.as_deref()) {
-                        None => respond_json(request, 404, &json!({ "error": "model not loaded" })),
+                        None => respond_json(request, 404,
+                            &json!({ "error": "model not loaded" })),
                         Some(entry) => {
-                            // Build prompt using the model's chat template
                             let msgs: Vec<Message> = req.messages.iter()
-                                .map(|m| Message { role: m.role.clone(), content: m.content.clone() })
+                                .map(|m| Message { role: m.role.clone(),
+                                                   content: m.content.clone() })
                                 .collect();
                             let prompt = entry.template.format(&msgs);
                             if let Some(proxy) = &st.proxy_url {
                                 proxy_request(request, proxy, &body, true, req.stream);
+                            } else if let Some(pool) = &st.pool {
+                                // Hot path
+                                let pool   = pool.clone();
+                                let name   = entry.name.clone();
+                                let mpath  = entry.model_path.clone();
+                                let lbin   = st.llama_bin.clone();
+                                let ctx    = st.ctx_size;
+                                let thr    = st.threads;
+                                let gpu    = st.gpu_layers;
+                                let stream = req.stream;
+                                drop(st);
+                                match pool.get_or_start(&name, &mpath, &lbin, ctx, thr, gpu) {
+                                    Err(e) => respond_json(request, 503,
+                                        &json!({ "error": e })),
+                                    Ok(base_url) =>
+                                        proxy_request(request, &base_url, &body, true, stream),
+                                }
                             } else if req.stream {
                                 stream_sse(request, entry, &prompt, req.max_tokens,
                                     None, true, &st);
                             } else {
-                                match infer_buffered(entry, &prompt, req.max_tokens, None, &st) {
+                                match infer_buffered(entry, &prompt, req.max_tokens,
+                                    None, &st) {
                                     Ok(out) => respond_json(request, 200,
                                         &chat_resp(&entry.name, &out)),
                                     Err(e)  => respond_json(request, 500,
@@ -213,10 +273,8 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
     }
 }
 
-// ── Proxy mode ──────────────────────────────────────────────────────────────────
+// ── Proxy ─────────────────────────────────────────────────────────────────────
 
-/// Forward the request body to a running llama-server instance.
-/// Handles both streaming (SSE pass-through) and buffered responses.
 fn proxy_request(
     mut request: tiny_http::Request,
     proxy_base:  &str,
@@ -244,7 +302,6 @@ fn proxy_request(
         Ok(mut upstream) => {
             let status = upstream.status().as_u16();
             if stream {
-                // SSE pass-through: pipe upstream body bytes to client
                 let (pipe_r, mut pipe_w) = os_pipe::pipe().expect("pipe");
                 thread::spawn(move || {
                     use std::io::Read;
@@ -256,9 +313,8 @@ fn proxy_request(
                         }
                     }
                 });
-                let headers = sse_headers();
                 let _ = request.respond(Response::new(
-                    tiny_http::StatusCode(status), headers, pipe_r, None, None));
+                    tiny_http::StatusCode(status), sse_headers(), pipe_r, None, None));
             } else {
                 let body_str = upstream.text().unwrap_or_default();
                 let val: Value = serde_json::from_str(&body_str)
@@ -269,7 +325,7 @@ fn proxy_request(
     }
 }
 
-// ── Streaming SSE ─────────────────────────────────────────────────────────────
+// ── Direct spawn SSE (--no-hot fallback) ──────────────────────────────────────
 
 fn stream_sse(
     request:    tiny_http::Request,
@@ -282,23 +338,22 @@ fn stream_sse(
 ) {
     let id         = format!("cmpl-{}", Uuid::new_v4());
     let model_name = entry.name.clone();
-    let model_path = entry.model_path.clone();
+    let model_path = entry.model_path.to_str().unwrap_or("").to_string();
     let prompt_own = prompt.to_string();
     let llama_bin  = st.llama_bin.clone();
     let ctx_size   = st.ctx_size;
     let threads    = st.threads;
     let gpu_layers = st.gpu_layers;
 
-    let mut args = vec![
-        "-m",               &model_path,
-        "-p",               &prompt_own,
-        "--ctx-size",       &*ctx_size.to_string(),
-        "--threads",        &*threads.to_string(),
-        "-n",               &*max_tokens.to_string(),
-        "--n-gpu-layers",   &*gpu_layers.to_string(),
-        "--log-disable",
-    ].iter().map(|s| s.to_string()).collect::<Vec<_>>();
-
+    let mut args: Vec<String> = vec![
+        "-m".into(),             model_path.clone(),
+        "-p".into(),             prompt_own.clone(),
+        "--ctx-size".into(),    ctx_size.to_string(),
+        "--threads".into(),     threads.to_string(),
+        "-n".into(),            max_tokens.to_string(),
+        "--n-gpu-layers".into(), gpu_layers.to_string(),
+        "--log-disable".into(),
+    ];
     if let Some(stops) = stop {
         for s in stops { args.push("--reverse-prompt".into()); args.push(s.clone()); }
     }
@@ -320,9 +375,9 @@ fn stream_sse(
 
     thread::spawn(move || {
         use std::io::Read;
-        let mut reader  = std::io::BufReader::new(stdout);
+        let mut reader      = std::io::BufReader::new(stdout);
         let mut acc_buf: Vec<u8> = Vec::new();
-        let mut echoed  = 0usize;
+        let mut echoed      = 0usize;
         let mut first_chunk = true;
 
         loop {
@@ -338,11 +393,8 @@ fn stream_sse(
             };
             acc_buf.clear();
 
-            // Skip echoed prompt
             if echoed < prompt_len { echoed += s.chars().count(); continue; }
 
-            // Build SSE event
-            // FIX: role only in the first chunk, None afterwards
             let chunk = if is_chat {
                 let delta = if first_chunk {
                     json!({ "role": "assistant", "content": s })
@@ -365,7 +417,6 @@ fn stream_sse(
             if pipe_w.write_all(event.as_bytes()).is_err() { break; }
         }
 
-        // Final [DONE] with finish_reason
         let done_chunk = if is_chat {
             json!({
                 "id": id, "object": "chat.completion.chunk", "model": model_name,
@@ -386,7 +437,7 @@ fn stream_sse(
         tiny_http::StatusCode(200), sse_headers(), pipe_r, None, None));
 }
 
-// ── Buffered inference ──────────────────────────────────────────────────────────
+// ── Buffered inference (--no-hot) ─────────────────────────────────────────────
 
 fn infer_buffered(
     entry: &ModelEntry, prompt: &str, max_tokens: u32,
@@ -396,8 +447,9 @@ fn infer_buffered(
     let thr   = st.threads.to_string();
     let n     = max_tokens.to_string();
     let gpu   = st.gpu_layers.to_string();
+    let mpath = entry.model_path.to_str().unwrap_or("").to_string();
     let mut args = vec![
-        "-m", &entry.model_path, "-p", prompt,
+        "-m", &mpath, "-p", prompt,
         "--ctx-size", &ctx, "--threads", &thr,
         "-n", &n, "--n-gpu-layers", &gpu, "--log-disable",
     ];
@@ -414,7 +466,7 @@ fn infer_buffered(
     Ok(t.strip_prefix(prompt).unwrap_or(&t).trim().to_string())
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn resolve_model<'a>(st: &'a AppState, requested: Option<&str>) -> Option<&'a ModelEntry> {
     match requested {
@@ -425,9 +477,9 @@ fn resolve_model<'a>(st: &'a AppState, requested: Option<&str>) -> Option<&'a Mo
 
 fn sse_headers() -> Vec<Header> {
     vec![
-        Header::from_bytes(b"Content-Type",      b"text/event-stream").unwrap(),
-        Header::from_bytes(b"Cache-Control",     b"no-cache").unwrap(),
-        Header::from_bytes(b"Connection",        b"keep-alive").unwrap(),
+        Header::from_bytes(b"Content-Type",  b"text/event-stream").unwrap(),
+        Header::from_bytes(b"Cache-Control", b"no-cache").unwrap(),
+        Header::from_bytes(b"Connection",    b"keep-alive").unwrap(),
         Header::from_bytes(b"Access-Control-Allow-Origin", b"*").unwrap(),
     ]
 }
@@ -435,16 +487,16 @@ fn respond_json(mut r: tiny_http::Request, code: u32, body: &Value) {
     let _ = r.respond(
         Response::from_string(body.to_string())
             .with_status_code(code)
-            .with_header(Header::from_bytes(b"Content-Type",  b"application/json").unwrap())
+            .with_header(Header::from_bytes(b"Content-Type", b"application/json").unwrap())
             .with_header(Header::from_bytes(b"Access-Control-Allow-Origin", b"*").unwrap()));
 }
 fn respond_html(mut r: tiny_http::Request, code: u32, html: &str) {
     let _ = r.respond(
         Response::from_string(html.to_string())
             .with_status_code(code)
-            .with_header(Header::from_bytes(b"Content-Type", b"text/html; charset=utf-8").unwrap()));
+            .with_header(
+                Header::from_bytes(b"Content-Type", b"text/html; charset=utf-8").unwrap()));
 }
-
 fn completion_resp(model: &str, text: &str) -> Value {
     json!({ "id": format!("cmpl-{}", Uuid::new_v4()), "object": "text_completion",
         "model": model, "choices": [{ "text": text, "index": 0, "finish_reason": "stop" }] })
@@ -457,22 +509,24 @@ fn chat_resp(model: &str, content: &str) -> Value {
         }] })
 }
 
-fn print_banner(models: &[String], addr: &str, backend: &str, layers: i32, proxy: Option<&str>) {
+fn print_banner(
+    models: &[String], addr: &str, backend: &str,
+    layers: i32, proxy: Option<&str>, mode: &str,
+) {
     println!("{}", "\n  voidkitty-llm — API server".cyan().bold());
     println!("{}", "  ─────────────────────────────────────".dimmed());
     for m in models { println!("  {}  {}", "model:   ".dimmed(), m.white().bold()); }
-    if let Some(p) = proxy {
-        println!("  {}  {}", "proxy:   ".dimmed(), p.yellow().bold());
-    } else {
+    if proxy.is_none() {
         println!("  {}  {}  ({} layers)", "gpu:     ".dimmed(), backend.yellow(), layers);
     }
+    println!("  {}  {}", "mode:    ".dimmed(), mode.cyan());
     println!("  {}  http://{}\n", "addr:    ".dimmed(), addr.white().bold());
     println!("  {}", "Endpoints:".dimmed());
-    println!("  {}  GET  /                  Web UI",               " ▸".green());
-    println!("  {}  GET  /health",                                  " ▸".green());
-    println!("  {}  GET  /v1/models",                               " ▸".green());
-    println!("  {}  POST /v1/completions     {}",  " ▸".green(),  "[stream]".cyan());
-    println!("  {}  POST /v1/chat/completions {}", " ▸".green(),  "[stream]".cyan());
+    println!("  {}  GET  /                  Web UI",                " ▸".green());
+    println!("  {}  GET  /health",                                   " ▸".green());
+    println!("  {}  GET  /v1/models",                                " ▸".green());
+    println!("  {}  POST /v1/completions     {}",  " ▸".green(),   "[stream]".cyan());
+    println!("  {}  POST /v1/chat/completions {}", " ▸".green(),   "[stream]".cyan());
     println!("\n  {} Press {} to stop.\n", "tip:".dimmed(), "Ctrl+C".yellow());
 }
 
@@ -516,42 +570,32 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
 .msg.user .bubble{{background:var(--accent2);color:#fff;border-bottom-right-radius:4px}}
 .msg.assistant .bubble{{background:var(--surface2);color:var(--text);
   border:1px solid var(--border);border-bottom-left-radius:4px}}
-/* Markdown rendered elements */
-.bubble p{{margin:.3em 0}}
-.bubble p:first-child{{margin-top:0}}
-.bubble p:last-child{{margin-bottom:0}}
-.bubble code{{background:rgba(255,255,255,.08);padding:1px 5px;
-  border-radius:4px;font-family:var(--mono);font-size:12.5px}}
-.bubble pre{{background:#0a0a0c;border:1px solid var(--border);border-radius:8px;
-  padding:12px 14px;overflow-x:auto;margin:8px 0;position:relative}}
+.bubble p{{margin:.3em 0}}.bubble p:first-child{{margin-top:0}}.bubble p:last-child{{margin-bottom:0}}
+.bubble code{{background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px;font-family:var(--mono);font-size:12.5px}}
+.bubble pre{{background:#0a0a0c;border:1px solid var(--border);border-radius:8px;padding:12px 14px;overflow-x:auto;margin:8px 0}}
 .bubble pre code{{background:none;padding:0;font-size:13px;color:#a9b1d6}}
-.bubble ul,.bubble ol{{padding-left:1.4em;margin:.4em 0}}
-.bubble li{{margin:.15em 0}}
+.bubble ul,.bubble ol{{padding-left:1.4em;margin:.4em 0}}.bubble li{{margin:.15em 0}}
 .bubble h1,.bubble h2,.bubble h3{{margin:.5em 0 .25em;font-weight:600}}
 .bubble h1{{font-size:1.15em}}.bubble h2{{font-size:1.05em}}.bubble h3{{font-size:1em}}
 .bubble strong{{font-weight:600}}.bubble em{{font-style:italic}}
 .bubble hr{{border:none;border-top:1px solid var(--border);margin:.6em 0}}
-.bubble blockquote{{border-left:3px solid var(--accent);padding-left:10px;
-  margin:.4em 0;color:var(--muted);font-style:italic}}
+.bubble blockquote{{border-left:3px solid var(--accent);padding-left:10px;margin:.4em 0;color:var(--muted);font-style:italic}}
 .bubble table{{width:100%;border-collapse:collapse;margin:.5em 0;font-size:13px}}
 .bubble th,.bubble td{{border:1px solid var(--border);padding:5px 10px;text-align:left}}
 .bubble th{{background:rgba(255,255,255,.05);font-weight:600}}
 .cursor{{display:inline-block;width:8px;height:14px;background:var(--accent);
-  animation:blink .9s step-end infinite;vertical-align:text-bottom;
-  margin-left:2px;border-radius:2px}}
+  animation:blink .9s step-end infinite;vertical-align:text-bottom;margin-left:2px;border-radius:2px}}
 @keyframes blink{{50%{{opacity:0}}}}
 #empty{{display:flex;flex-direction:column;align-items:center;justify-content:center;
   flex:1;gap:10px;color:var(--muted);user-select:none;padding:40px}}
 #empty svg{{opacity:.25}}
 #empty h2{{font-size:18px;color:var(--text);opacity:.7;font-weight:600}}
 #empty p{{font-size:13px;text-align:center;max-width:320px;line-height:1.6}}
-#input-area{{padding:14px 20px 18px;border-top:1px solid var(--border);
-  background:var(--surface);flex-shrink:0}}
+#input-area{{padding:14px 20px 18px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0}}
 .input-row{{display:flex;gap:10px;align-items:flex-end;max-width:860px;margin:0 auto}}
 #prompt{{flex:1;background:var(--surface2);border:1px solid var(--border);
   color:var(--text);padding:10px 14px;border-radius:12px;resize:none;font-size:14px;
-  font-family:var(--font);line-height:1.5;max-height:160px;outline:none;
-  transition:border-color .15s}}
+  font-family:var(--font);line-height:1.5;max-height:160px;outline:none;transition:border-color .15s}}
 #prompt:focus{{border-color:var(--accent)}}
 #prompt::placeholder{{color:var(--muted)}}
 #send-btn{{background:var(--accent);color:#fff;border:none;border-radius:10px;
@@ -560,8 +604,7 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
 #send-btn:hover{{background:var(--accent2)}}
 #send-btn:active{{transform:scale(.94)}}
 #send-btn:disabled{{opacity:.4;cursor:not-allowed}}
-.params-row{{display:flex;gap:10px;margin:8px auto 0;max-width:860px;
-  align-items:center;flex-wrap:wrap}}
+.params-row{{display:flex;gap:10px;margin:8px auto 0;max-width:860px;align-items:center;flex-wrap:wrap}}
 .param-label{{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:5px}}
 .param-label input{{width:54px;background:var(--surface2);border:1px solid var(--border);
   color:var(--text);padding:3px 7px;border-radius:6px;font-size:12px;text-align:center}}
@@ -582,7 +625,6 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
   <span class="badge">local</span>
   <select class="model-select" id="model-select">{model_options}</select>
 </header>
-
 <div id="messages">
   <div id="empty">
     <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
@@ -596,7 +638,6 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
     <p>Local LLM chat powered by llama.cpp.<br>Select a model and start chatting.</p>
   </div>
 </div>
-
 <div id="input-area">
   <div class="input-row">
     <textarea id="prompt" rows="1" placeholder="Send a message..."></textarea>
@@ -611,14 +652,10 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
     <span id="status"></span>
   </div>
 </div>
-
 <script>
-// ── Minimal Markdown renderer (no deps) ────────────────────────────────────────
-
 function renderMd(raw) {{
   const lines = raw.split('\n');
   let html = '', inCode = false, codeLang = '', codeBuf = '', inList = false, listTag = '';
-
   function flushList() {{
     if (inList) {{ html += `</${{listTag}}>`; inList = false; listTag = ''; }}
   }}
@@ -631,58 +668,34 @@ function renderMd(raw) {{
       .replace(/~~([^~]+)~~/g,'<del>$1</del>')
       .replace(/\[([^\]]+)\]\(([^)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
   }}
-
   for (const raw_line of lines) {{
     const line = raw_line;
-    // Code fence
     if (/^```/.test(line)) {{
-      if (!inCode) {{
-        flushList();
-        inCode = true; codeLang = line.slice(3).trim(); codeBuf = '';
-      }} else {{
-        html += `<pre><code class="language-${{codeLang}}">${{codeBuf.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}}</code></pre>`;
-        inCode = false; codeBuf = '';
-      }}
+      if (!inCode) {{ flushList(); inCode = true; codeLang = line.slice(3).trim(); codeBuf = ''; }}
+      else {{ html += `<pre><code class="language-${{codeLang}}">${{codeBuf.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}}</code></pre>`; inCode = false; codeBuf = ''; }}
       continue;
     }}
     if (inCode) {{ codeBuf += line + '\n'; continue; }}
-
-    // Headings
     const hm = line.match(/^(#{1,3}) (.+)$/);
     if (hm) {{ flushList(); html += `<h${{hm[1].length}}>${{inline(hm[2])}}</h${{hm[1].length}}>`; continue; }}
-
-    // HR
     if (/^(-{{3,}}|\*{{3,}})$/.test(line.trim())) {{ flushList(); html += '<hr>'; continue; }}
-
-    // Blockquote
     if (/^> /.test(line)) {{ flushList(); html += `<blockquote>${{inline(line.slice(2))}}</blockquote>`; continue; }}
-
-    // Unordered list
     if (/^[\-\*] /.test(line)) {{
       if (!inList || listTag !== 'ul') {{ flushList(); html += '<ul>'; inList = true; listTag = 'ul'; }}
       html += `<li>${{inline(line.slice(2))}}</li>`; continue;
     }}
-    // Ordered list
     if (/^\d+\. /.test(line)) {{
       if (!inList || listTag !== 'ol') {{ flushList(); html += '<ol>'; inList = true; listTag = 'ol'; }}
       html += `<li>${{inline(line.replace(/^\d+\.\s+/,''))}}</li>`; continue;
     }}
-
     flushList();
-
-    // Empty line
     if (line.trim() === '') {{ html += ''; continue; }}
-
-    // Paragraph
     html += `<p>${{inline(line)}}</p>`;
   }}
   if (inCode && codeBuf) html += `<pre><code>${{codeBuf}}</code></pre>`;
   flushList();
   return html;
 }}
-
-// ── App ─────────────────────────────────────────────────────────────────────────────
-
 const messagesEl  = document.getElementById('messages');
 const emptyEl     = document.getElementById('empty');
 const promptEl    = document.getElementById('prompt');
@@ -690,10 +703,8 @@ const sendBtn     = document.getElementById('send-btn');
 const modelSelect = document.getElementById('model-select');
 const maxTokensEl = document.getElementById('max-tokens');
 const statusEl    = document.getElementById('status');
-
 let history   = [];
 let streaming = false;
-
 promptEl.addEventListener('input', () => {{
   promptEl.style.height = 'auto';
   promptEl.style.height = Math.min(promptEl.scrollHeight, 160) + 'px';
@@ -702,25 +713,20 @@ promptEl.addEventListener('keydown', e => {{
   if (e.key === 'Enter' && !e.shiftKey) {{ e.preventDefault(); send(); }}
 }});
 sendBtn.addEventListener('click', send);
-
 function appendMessage(role, rawContent) {{
   emptyEl.style.display = 'none';
   const div = document.createElement('div');
   div.className = 'msg ' + role;
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
-  if (role === 'assistant') {{
-    bubble.innerHTML = renderMd(rawContent);
-  }} else {{
-    bubble.textContent = rawContent;
-  }}
+  if (role === 'assistant') {{ bubble.innerHTML = renderMd(rawContent); }}
+  else {{ bubble.textContent = rawContent; }}
   div.innerHTML = `<div class="avatar">${{role === 'user' ? 'U' : '\ud83d\udc31'}}</div>`;
   div.appendChild(bubble);
   messagesEl.appendChild(div);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return bubble;
 }}
-
 function appendStreamBubble() {{
   emptyEl.style.display = 'none';
   const div = document.createElement('div');
@@ -734,17 +740,15 @@ function appendStreamBubble() {{
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return bubble;
 }}
-
 async function send() {{
   const text = promptEl.value.trim();
   if (!text || streaming) return;
   appendMessage('user', text);
   history.push({{ role: 'user', content: text }});
-  promptEl.value = '';
-  promptEl.style.height = 'auto';
+  promptEl.value = ''; promptEl.style.height = 'auto';
   const model  = modelSelect.value;
   const maxTok = parseInt(maxTokensEl.value) || 512;
-  streaming = true; sendBtn.disabled = true; statusEl.textContent = 'generating…';
+  streaming = true; sendBtn.disabled = true; statusEl.textContent = 'generating\u2026';
   const bubble = appendStreamBubble();
   let accumulated = '';
   try {{
@@ -759,8 +763,7 @@ async function send() {{
       const {{done, value}} = await reader.read();
       if (done) break;
       buf += dec.decode(value, {{stream: true}});
-      const lines = buf.split('\n');
-      buf = lines.pop();
+      const lines = buf.split('\n'); buf = lines.pop();
       for (const line of lines) {{
         if (!line.startsWith('data:')) continue;
         const raw = line.slice(5).trim();
@@ -784,7 +787,6 @@ async function send() {{
     statusEl.textContent = ''; promptEl.focus();
   }}
 }}
-
 modelSelect.value = '{default_model}';
 </script>
 </body></html>

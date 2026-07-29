@@ -18,6 +18,7 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 - 💬 **Chat templates** — ChatML, Llama 2, Llama 3, Alpaca — auto-detected from filename
 - 🔀 **Proxy mode** — forward to a running `llama-server` for hot-model DX
 - 🧵 **Per-request threads** — each request runs in its own OS thread
+- 🔥 **Hot model** (default) — manages a `llama-server` process per model; zero GGUF reload between requests
 - ⚙️ **Config** at `~/.config/voidkitty/config.toml`
 
 ## Installation
@@ -29,7 +30,7 @@ cargo build --release
 # binary: ./target/release/voidkitty-llm
 ```
 
-**Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed, `llama-cli` in `$PATH`.
+**Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed, `llama-cli` and `llama-server` in `$PATH`.
 
 ## Usage
 
@@ -39,9 +40,11 @@ voidkitty-llm pull TheBloke/Mistral-7B-v0.1-GGUF/mistral-7b-v0.1.Q4_K_M.gguf
 voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
 ```
 
-### Serve — single model
+### Serve — hot mode (default, recommended)
 ```bash
 voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf
+# Starts a managed llama-server on a free port.
+# The GGUF stays in memory — no reload between requests.
 # → Web UI: http://localhost:8080
 # → API:    http://localhost:8080/v1
 ```
@@ -51,17 +54,23 @@ voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf
 voidkitty-llm serve \
   --model mistral-7b-v0.1.Q4_K_M.gguf \
   --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
-# Switch model in the Web UI dropdown or pass "model" in the JSON body
+# Each model gets its own llama-server process on its own port.
+# Switch in the Web UI dropdown or pass "model" in the JSON body.
 ```
 
-### Proxy mode (hot model — best DX)
+### Serve — disable hot mode (low RAM, slower)
 ```bash
-# In one terminal: start llama-server with the model hot in memory
+voidkitty-llm serve --model model.gguf --no-hot
+# Spawns llama-cli per request. Reloads the GGUF every time.
+```
+
+### Proxy mode (external llama-server)
+```bash
+# Start llama-server manually:
 llama-server -m models/mistral-7b-v0.1.Q4_K_M.gguf --port 8081
 
-# In another: start voidkitty as a UI + routing layer
+# Point voidkitty at it:
 voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf --proxy http://127.0.0.1:8081
-# All inference is forwarded; model stays loaded between requests
 ```
 
 ### GPU flags
@@ -112,6 +121,7 @@ src/
 ├── cli.rs
 ├── config.rs
 ├── gpu.rs           ← honest GPU detection (reads llama-cli --help)
+├── server_pool.rs   ← hot model: managed llama-server pool
 ├── template.rs      ← ChatML / Llama2 / Llama3 / Alpaca formatters
 └── commands/
     ├── serve.rs        ← multi-model, threads, proxy, SSE, Web UI
@@ -133,6 +143,7 @@ src/
 - [x] Per-request threads (concurrent requests)
 - [x] SSE role only on first chunk (OpenAI-spec)
 - [x] Embedded Web UI with Markdown rendering
+- [x] Hot model — managed `llama-server` pool, zero GGUF reload
 - [ ] Persistent chat history (session files)
 - [ ] Model metadata in `list` (size, quantization, template)
 - [ ] One-click installer script
