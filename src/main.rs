@@ -22,5 +22,8 @@ fn main() {
         Commands::Config { llama_path, models_dir, show } => {
             commands::config_cmd::run(llama_path.as_deref(), models_dir.as_deref(), show);
         }
+        Commands::Serve { model, port, host, ctx_size, threads } => {
+            commands::serve::run(&model, &host, port, ctx_size, threads);
+        }
     }
 }
