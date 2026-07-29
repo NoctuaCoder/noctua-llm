@@ -1,8 +1,10 @@
 [package]
 name = "voidkitty-llm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A lightweight local LLM runtime manager built on top of llama.cpp"
 license = "MIT"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+colored = "2"

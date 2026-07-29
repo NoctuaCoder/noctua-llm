@@ -1,9 +1,19 @@
+mod cli;
+mod commands;
+
+use clap::Parser;
+use cli::{Cli, Commands};
+
 fn main() {
-    println!("voidkitty-llm");
-    println!("A lightweight local LLM runtime manager built on top of llama.cpp");
-    println!();
-    println!("Planned commands:");
-    println!("  pull <model>");
-    println!("  list");
-    println!("  run <model> --prompt \"Hello\"");
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::List => commands::list::run(),
+        Commands::Run { model, prompt, ctx_size, threads } => {
+            commands::run::run(&model, &prompt, ctx_size, threads);
+        }
+        Commands::Pull { model } => {
+            commands::pull::run(&model);
+        }
+    }
 }
