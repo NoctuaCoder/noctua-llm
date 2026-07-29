@@ -1,6 +1,7 @@
 mod cli;
 mod commands;
 mod config;
+mod gpu;
 
 use clap::Parser;
 use cli::{Cli, Commands};
@@ -10,20 +11,20 @@ fn main() {
 
     match cli.command {
         Commands::List => commands::list::run(),
-        Commands::Run { model, prompt, ctx_size, threads } => {
-            commands::run::run(&model, &prompt, ctx_size, threads);
+        Commands::Run { model, prompt, ctx_size, threads, gpu_layers } => {
+            commands::run::run(&model, &prompt, ctx_size, threads, gpu_layers);
         }
         Commands::Pull { model, url } => {
             commands::pull::run(&model, url.as_deref());
         }
-        Commands::Chat { model, ctx_size, threads } => {
-            commands::chat::run(&model, ctx_size, threads);
+        Commands::Chat { model, ctx_size, threads, gpu_layers } => {
+            commands::chat::run(&model, ctx_size, threads, gpu_layers);
         }
         Commands::Config { llama_path, models_dir, show } => {
             commands::config_cmd::run(llama_path.as_deref(), models_dir.as_deref(), show);
         }
-        Commands::Serve { model, port, host, ctx_size, threads } => {
-            commands::serve::run(&model, &host, port, ctx_size, threads);
+        Commands::Serve { models, port, host, ctx_size, threads, gpu_layers } => {
+            commands::serve::run(&models, &host, port, ctx_size, threads, gpu_layers);
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "voidkitty-llm"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "A lightweight local LLM runtime manager built on top of llama.cpp"
 license = "MIT"
@@ -17,3 +17,4 @@ anyhow = "1"
 tiny_http = "0.12"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+os_pipe = "1"

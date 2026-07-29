@@ -7,15 +7,18 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 
 ## Status
 
-Early prototype — functional CLI and local API server with **streaming SSE support**. Built on top of `llama.cpp` as the inference engine.
+Functional CLI, multi-model local API server with streaming SSE, GPU auto-detection, and embedded Web UI. Built on top of `llama.cpp`.
 
 ## Features
 
-- 📥 **Download** GGUF models from Hugging Face
+- 📥 **Download** GGUF models from Hugging Face (with progress bar)
 - 📝 **Run** one-shot inference from the terminal
-- 💬 **Chat** interactively with any GGUF model
+- 💬 **Chat** interactively in the terminal
 - 🌐 **Serve** a local OpenAI-compatible REST API
-- 🔴 **Streaming** token-by-token SSE on `/v1/completions` and `/v1/chat/completions`
+- 🔴 **Streaming** token-by-token SSE (`stream: true`)
+- 🖥️ **Web UI** embedded at `http://localhost:8080/` — chat in the browser
+- 🧠 **Multi-model** — load several models and switch per-request
+- ⚡ **GPU auto-detect** — CUDA, Metal (Apple), Vulkan, or CPU fallback
 - ⚙️ **Config** file at `~/.config/voidkitty/config.toml`
 
 ## Installation
@@ -27,7 +30,7 @@ cargo build --release
 # binary at: ./target/release/voidkitty-llm
 ```
 
-**Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) must be installed and `llama-cli` available in `$PATH`.
+**Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed with `llama-cli` in `$PATH`.
 
 ## Usage
 
@@ -44,55 +47,73 @@ voidkitty-llm list
 ### One-shot inference
 ```bash
 voidkitty-llm run --model mistral-7b-v0.1.Q4_K_M.gguf --prompt "What is Rust?"
+# GPU auto-detected; override with --gpu-layers 0 (CPU) or --gpu-layers 35
 ```
 
-### Interactive chat
+### Interactive terminal chat
 ```bash
 voidkitty-llm chat --model mistral-7b-v0.1.Q4_K_M.gguf
 ```
 
-### Local API server (OpenAI-compatible)
+### Local API + Web UI (multi-model)
 ```bash
-voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf --port 8080
+# Single model
+voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf
+
+# Multiple models (selectable per request)
+voidkitty-llm serve --model mistral-7b-v0.1.Q4_K_M.gguf --model phi-2.Q4_K_M.gguf
+
+# Open http://localhost:8080 in your browser for the Web UI
 ```
 
-#### Endpoints
+#### API Endpoints
 
-| Method | Path | Stream? | Description |
-|--------|------|---------|-------------|
-| `GET`  | `/health` | — | Health check |
-| `GET`  | `/v1/models` | — | List loaded model |
-| `POST` | `/v1/completions` | ✅ `"stream": true` | Text completion |
-| `POST` | `/v1/chat/completions` | ✅ `"stream": true` | Chat completion |
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`  | `/` | **Web UI** (chat in browser) |
+| `GET`  | `/health` | Health check |
+| `GET`  | `/v1/models` | List loaded models |
+| `POST` | `/v1/completions` | Text completion (`stream: true` supported) |
+| `POST` | `/v1/chat/completions` | Chat (`stream: true` supported) |
 
-#### Non-streaming example
-```bash
-curl http://localhost:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"messages": [{"role": "user", "content": "Hello!"}], "max_tokens": 256}'
-```
-
-#### Streaming example (SSE)
+#### Streaming example
 ```bash
 curl -N http://localhost:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "messages": [{"role": "user", "content": "Tell me about Rust"}],
-    "max_tokens": 512,
-    "stream": true
-  }'
+  -d '{"messages":[{"role":"user","content":"Tell me about Rust"}],"max_tokens":512,"stream":true}'
 ```
 
-Each SSE event looks like:
-```
-data: {"id":"cmpl-...","object":"chat.completion.chunk","choices":[{"delta":{"content":"Rust"}}]}
-
-data: {"id":"cmpl-...","object":"chat.completion.chunk","choices":[{"delta":{"content":" is"}}]}
-
-data: [DONE]
+#### Multi-model: select per-request
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"phi-2.Q4_K_M.gguf","messages":[...]}'
 ```
 
-This format is **compatible with the OpenAI JS/Python SDKs** — just point `baseURL` to `http://localhost:8080/v1`.
+#### OpenAI SDK compatibility
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="voidkitty")
+stream = client.chat.completions.create(
+    model="mistral-7b-v0.1.Q4_K_M.gguf",
+    messages=[{"role": "user", "content": "Hello!"}],
+    stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+### GPU flags
+```bash
+# Auto-detect (default): uses CUDA/Metal/Vulkan if available
+voidkitty-llm serve --model model.gguf
+
+# Force CPU only
+voidkitty-llm serve --model model.gguf --gpu-layers 0
+
+# Manual layer count
+voidkitty-llm serve --model model.gguf --gpu-layers 35
+```
 
 ### Configuration
 ```bash
@@ -111,12 +132,13 @@ voidkitty-llm config --show
 │   ├── main.rs
 │   ├── cli.rs
 │   ├── config.rs
+│   ├── gpu.rs              ← GPU auto-detection
 │   └── commands/
 │       ├── list.rs
 │       ├── run.rs
 │       ├── pull.rs
 │       ├── chat.rs
-│       ├── serve.rs      ← streaming SSE lives here
+│       ├── serve.rs           ← multi-model + streaming + Web UI
 │       └── config_cmd.rs
 ├── models/
 └── scripts/
@@ -126,24 +148,22 @@ voidkitty-llm config --show
 
 - [x] Bootstrap Rust project
 - [x] CLI argument parsing (`clap`)
-- [x] `list` command
-- [x] `run` command (one-shot inference)
-- [x] `pull` command (Hugging Face download + progress bar)
-- [x] `chat` command (interactive mode)
-- [x] `serve` command (local OpenAI-compatible API)
+- [x] `list`, `run`, `pull`, `chat` commands
+- [x] `serve` command (OpenAI-compatible API)
 - [x] Config file (`~/.config/voidkitty/config.toml`)
-- [x] Streaming SSE (`stream: true` on completions + chat)
-- [ ] Multi-model server (load multiple models)
-- [ ] GPU auto-detection (`--n-gpu-layers`)
-- [ ] Web UI
+- [x] Streaming SSE (`stream: true`)
+- [x] GPU auto-detection (CUDA / Metal / Vulkan)
+- [x] Multi-model server
+- [x] Embedded Web UI
+- [ ] Persistent chat history (per session file)
+- [ ] Model metadata / quantization info in `list`
+- [ ] One-click installer script
 
 ## Notes
 
-This project uses `llama.cpp` as the inference engine rather than reimplementing model execution from scratch. The API is designed to be compatible with OpenAI's API shape so existing tooling (OpenAI SDK, LangChain, etc.) can point to `http://localhost:8080/v1` and work out of the box.
-
-When `stream: true`, the server spawns `llama-cli`, reads its stdout byte-by-byte, and emits one SSE `data:` event per character chunk — so the client sees tokens appearing in real time.
+The API is designed to be compatible with OpenAI's shape so existing tooling (OpenAI SDK, LangChain, Open WebUI, etc.) can point to `http://localhost:8080/v1` without changes.
 
 ## Credits
 
 - [llama.cpp](https://github.com/ggerganov/llama.cpp) — inference engine
-- [TheBloke](https://huggingface.co/TheBloke) — GGUF model quantizations
+- [TheBloke](https://huggingface.co/TheBloke) — GGUF quantizations
