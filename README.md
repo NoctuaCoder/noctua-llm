@@ -1,9 +1,18 @@
-# voidkitty-llm
+<div align="center">
+
+<img src="./assets/banner-flora.svg" alt="voidkitty-llm — Local LLM Runtime Manager" width="100%" />
+
+<br/><br/>
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-511c28?style=flat-square&logo=opensourceinitiative&logoColor=f5ebdf)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-2021-6b2838?style=flat-square&logo=rust&logoColor=f5ebdf)](https://www.rust-lang.org)
+[![Backend](https://img.shields.io/badge/backend-llama.cpp%20%2F%20GGUF-84374a?style=flat-square)](https://github.com/ggerganov/llama.cpp)
+
+</div>
+
+---
 
 A lightweight local LLM runtime manager built on top of `llama.cpp`.
-
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://www.rust-lang.org)
 
 ## Features
 
@@ -24,8 +33,8 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 ## Installation
 
 ```bash
-git clone https://github.com/NoctuaCoder/voidkitty-llm-.git
-cd voidkitty-llm-
+git clone https://github.com/NoctuaCoder/voidkitty-llm.git
+cd voidkitty-llm
 cargo build --release
 # binary: ./target/release/voidkitty-llm
 ```

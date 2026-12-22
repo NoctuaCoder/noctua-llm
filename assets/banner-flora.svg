@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300">
+  <defs>
+    <linearGradient id="bg_kitty" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#561e2c"/>
+      <stop offset="60%" stop-color="#451522"/>
+      <stop offset="100%" stop-color="#320e18"/>
+    </linearGradient>
+    <radialGradient id="rose_kitty" cx="86%" cy="30%" r="45%">
+      <stop offset="0%" stop-color="#e5a3b0" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#e5a3b0" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip_kitty">
+      <rect x="10" y="10" width="1180" height="280" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <!-- Moldura creme externa (casa com o perfil Noctua Flora) -->
+  <rect width="1200" height="300" rx="20" fill="#f5ebdf"/>
+  <rect x="10" y="10" width="1180" height="280" rx="16" fill="url(#bg_kitty)"/>
+  <rect x="10" y="10" width="1180" height="280" rx="16" fill="url(#rose_kitty)"/>
+
+  <!-- Flor botânica sutil no fundo direito -->
+  <g clip-path="url(#clip_kitty)" opacity="0.12" fill="#e5a3b0" transform="translate(1110 235) scale(2.4)">
+    <circle cx="0" cy="-16" r="14"/><circle cx="15" cy="-5" r="14"/>
+    <circle cx="9" cy="13" r="14"/><circle cx="-9" cy="13" r="14"/>
+    <circle cx="-15" cy="-5" r="14"/><circle cx="0" cy="0" r="7" fill="#320e18"/>
+  </g>
+
+  <!-- Moldura interna hairline -->
+  <rect x="18" y="18" width="1164" height="264" rx="11" fill="none" stroke="#f5ebdf" stroke-opacity="0.22" stroke-width="1.2"/>
+
+  <!-- Kicker + marca -->
+  <text x="58" y="64" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13.5" font-weight="700" letter-spacing="2.8" fill="#e5a3b0">03  ·  LOCAL LLM TOOLING</text>
+  <text x="1142" y="64" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13" letter-spacing="2" fill="#f5ebdf" fill-opacity="0.65">NOCTUA LAB  ·  @NoctuaCoder</text>
+  <line x1="58" y1="82" x2="1142" y2="82" stroke="#f5ebdf" stroke-opacity="0.18" stroke-width="1"/>
+
+  <!-- Título & subtítulo -->
+  <text x="58" y="152" font-family="Georgia, DejaVu Serif, serif" font-size="60" font-weight="bold" fill="#bfd7f5">voidkitty-llm</text>
+  <text x="58" y="194" font-family="DejaVu Sans, sans-serif" font-size="18.5" fill="#f5ebdf" fill-opacity="0.88">Lightweight Rust CLI &amp; OpenAI-compatible server manager for GGUF models built on llama.cpp.</text>
+
+  <!-- Tags -->
+  <rect x="58" y="220" width="68" height="32" rx="7" fill="#3a121d" stroke="#bfd7f5" stroke-opacity="0.45" stroke-width="1.2"/><text x="92.0" y="241" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="700" fill="#bfd7f5">RUST</text><rect x="136" y="220" width="164" height="32" rx="7" fill="#3a121d" stroke="#e5a3b0" stroke-opacity="0.45" stroke-width="1.2"/><text x="217.8" y="241" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="700" fill="#e5a3b0">GGUF / LLAMA.CPP</text><rect x="310" y="220" width="138" height="32" rx="7" fill="#3a121d" stroke="#f5ebdf" stroke-opacity="0.45" stroke-width="1.2"/><text x="378.5" y="241" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="700" fill="#f5ebdf">SSE STREAMING</text><rect x="457" y="220" width="68" height="32" rx="7" fill="#3a121d" stroke="#f5ebdf" stroke-opacity="0.45" stroke-width="1.2"/><text x="491.4" y="241" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12.5" font-weight="700" fill="#f5ebdf">MIT</text>
+
+  <!-- Selo circular geométrico à direita -->
+  <g transform="translate(1035 182)">
+    <circle cx="0" cy="0" r="66" fill="#3a121d" stroke="#f5ebdf" stroke-opacity="0.35" stroke-width="1.5"/>
+    <circle cx="0" cy="0" r="76" fill="none" stroke="#e5a3b0" stroke-opacity="0.25" stroke-width="1" stroke-dasharray="4 6"/>
+    <g fill="none" stroke="#f5ebdf" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M-34,-8 L-38,-36 L-14,-20 Q0,-24 14,-20 L38,-36 L34,-8 C42,14 28,36 0,38 C-28,36 -42,14 -34,-8 Z"/><circle cx="-13" cy="2" r="3.8" fill="#bfd7f5" stroke="none"/><circle cx="13" cy="2" r="3.8" fill="#bfd7f5" stroke="none"/><path d="M-4,11 L0,16 L4,11" stroke="#e5a3b0" stroke-width="2.8"/><path d="M-48,4 H-30 M-46,14 H-30 M30,4 H48 M30,14 H46" stroke-width="2.4" stroke-opacity="0.75"/></g>
+  </g>
+</svg>
