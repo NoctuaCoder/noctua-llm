@@ -1,4 +1,4 @@
-//! `voidkitty-llm pull` — download GGUF models from Hugging Face.
+//! `noctua-llm pull` — download GGUF models from Hugging Face.
 //!
 //! Supported input formats:
 //!   owner/repo                         → auto-selects best Q4_K_M (or largest quant)
@@ -45,7 +45,7 @@ struct HfRepoInfo {
 // ─────────────────────────────────────────────────────────────────────
 
 pub fn run(model: &str, override_url: Option<&str>, quant_filter: Option<&str>) {
-    println!("{}", "\n  voidkitty-llm — pull".cyan().bold());
+    println!("{}", "\n  noctua-llm — pull".cyan().bold());
     println!("{}", "  ───────────────────────────".dimmed());
 
     let cfg = config::load();
@@ -86,7 +86,7 @@ pub fn run(model: &str, override_url: Option<&str>, quant_filter: Option<&str>) 
                         "✔".green().bold(),
                         human_size(local_size).cyan()
                     );
-                    println!("  {}", format!("Run: voidkitty-llm run --model {}", filename).dimmed());
+                    println!("  {}", format!("Run: noctua-llm run --model {}", filename).dimmed());
                     return;
                 }
                 if local_size > 0 {
@@ -114,7 +114,7 @@ pub fn run(model: &str, override_url: Option<&str>, quant_filter: Option<&str>) 
     );
     println!(
         "  {}",
-        format!("Run: voidkitty-llm run --model {}", filename).dimmed()
+        format!("Run: noctua-llm run --model {}", filename).dimmed()
     );
     println!();
 }
@@ -291,7 +291,7 @@ fn download(url: &str, dest_dir: &str, filename: &str) -> Result<()> {
 
 fn http_client() -> Client {
     Client::builder()
-        .user_agent("voidkitty-llm/0.9")
+        .user_agent("noctua-llm/0.9")
         .timeout(None)
         .build()
         .expect("HTTP client")

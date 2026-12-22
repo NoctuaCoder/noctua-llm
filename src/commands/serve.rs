@@ -164,7 +164,7 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
         (Method::Get, "/v1/models") => {
             let st = state.read().unwrap();
             let data: Vec<Value> = st.models.keys()
-                .map(|k| json!({ "id": k, "object": "model", "owned_by": "voidkitty-llm" }))
+                .map(|k| json!({ "id": k, "object": "model", "owned_by": "noctua-llm" }))
                 .collect();
             drop(st);
             respond_json(request, 200, &json!({ "object": "list", "data": data }));
@@ -513,7 +513,7 @@ fn print_banner(
     models: &[String], addr: &str, backend: &str,
     layers: i32, proxy: Option<&str>, mode: &str,
 ) {
-    println!("{}", "\n  voidkitty-llm — API server".cyan().bold());
+    println!("{}", "\n  noctua-llm — API server".cyan().bold());
     println!("{}", "  ─────────────────────────────────────".dimmed());
     for m in models { println!("  {}  {}", "model:   ".dimmed(), m.white().bold()); }
     if proxy.is_none() {
@@ -538,7 +538,7 @@ fn web_ui_html(model_options: &str, default_model: &str) -> String {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>voidkitty-llm</title>
+<title>noctua-llm</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -620,7 +620,7 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
       <circle cx="8.5" cy="15.5" r="1.5" fill="white" opacity=".5"/>
       <circle cx="17.5" cy="15.5" r="1.5" fill="white" opacity=".5"/>
     </svg>
-    voidkitty-llm
+    noctua-llm
   </div>
   <span class="badge">local</span>
   <select class="model-select" id="model-select">{model_options}</select>
@@ -634,7 +634,7 @@ header{{display:flex;align-items:center;gap:12px;padding:14px 20px;
       <circle cx="19" cy="31" r="2.5" fill="#7c6af7" opacity=".4"/>
       <circle cx="37" cy="31" r="2.5" fill="#7c6af7" opacity=".4"/>
     </svg>
-    <h2>voidkitty-llm</h2>
+    <h2>noctua-llm</h2>
     <p>Local LLM chat powered by llama.cpp.<br>Select a model and start chatting.</p>
   </div>
 </div>

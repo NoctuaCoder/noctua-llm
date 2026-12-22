@@ -8,7 +8,7 @@ pub fn run() {
     let models_dir = cfg.models_dir.unwrap_or_else(|| "models".to_string());
     let models_path = Path::new(&models_dir);
 
-    println!("{}", "\n  voidkitty-llm — available models".cyan().bold());
+    println!("{}", "\n  noctua-llm — available models".cyan().bold());
     println!("{}", "  ─────────────────────────────────".dimmed());
 
     if !models_path.exists() {
@@ -19,7 +19,7 @@ pub fn run() {
         );
         println!(
             "  {}",
-            "Tip: run `voidkitty-llm pull owner/repo/model.gguf` to download a model.".dimmed()
+            "Tip: run `noctua-llm pull owner/repo/model.gguf` to download a model.".dimmed()
         );
         return;
     }
@@ -47,7 +47,7 @@ pub fn run() {
 
     if count == 0 {
         println!("  {} No .gguf models found.", "!".yellow());
-        println!("  {}", "Tip: run `voidkitty-llm pull owner/repo/model.gguf`".dimmed());
+        println!("  {}", "Tip: run `noctua-llm pull owner/repo/model.gguf`".dimmed());
     } else {
         println!("\n  {} model(s) found in {}\n", count.to_string().green(), models_dir.dimmed());
     }

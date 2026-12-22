@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/banner-flora.svg" alt="voidkitty-llm — Local LLM Runtime Manager" width="100%" />
+<img src="./assets/banner-flora.svg" alt="noctua-llm — Local LLM Runtime Manager" width="100%" />
 
 <br/><br/>
 
@@ -28,15 +28,15 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 - 🔥 **Hot model** (default) — managed `llama-server` pool; zero GGUF reload between requests
 - 🔀 **Proxy mode** — forward to a running `llama-server`
 - 🧵 **Per-request threads** — concurrent requests, no blocking
-- ⚙️ **Config** at `~/.config/voidkitty/config.toml`
+- ⚙️ **Config** at `~/.config/noctua-llm/config.toml`
 
 ## Installation
 
 ```bash
-git clone https://github.com/NoctuaCoder/voidkitty-llm.git
-cd voidkitty-llm
+git clone https://github.com/NoctuaCoder/noctua-llm.git
+cd noctua-llm
 cargo build --release
-# binary: ./target/release/voidkitty-llm
+# binary: ./target/release/noctua-llm
 ```
 
 **Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed — `llama-cli` and `llama-server` in `$PATH`.
@@ -47,16 +47,16 @@ cargo build --release
 
 ```bash
 # Auto-select best quantisation (Q4_K_M preferred)
-voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF
+noctua-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF
 
 # Pick a specific quant
-voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF --quant Q5_K_M
+noctua-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF --quant Q5_K_M
 
 # Exact filename
-voidkitty-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
+noctua-llm pull bartowski/Meta-Llama-3-8B-Instruct-GGUF/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
 
 # Direct URL
-voidkitty-llm pull any/repo --url https://example.com/model.gguf
+noctua-llm pull any/repo --url https://example.com/model.gguf
 ```
 
 Interrupted downloads are **resumed automatically** — just run the same command again.
@@ -64,7 +64,7 @@ Interrupted downloads are **resumed automatically** — just run the same comman
 ### Serve — hot mode (default, recommended)
 
 ```bash
-voidkitty-llm serve --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
+noctua-llm serve --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
 # Starts a managed llama-server on a free port.
 # GGUF stays in memory — zero reload between requests.
 # → Web UI: http://localhost:8080
@@ -74,7 +74,7 @@ voidkitty-llm serve --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
 ### Serve — multi-model
 
 ```bash
-voidkitty-llm serve \
+noctua-llm serve \
   --model mistral-7b-v0.1.Q4_K_M.gguf \
   --model Meta-Llama-3-8B-Instruct-Q4_K_M.gguf
 # Each model gets its own llama-server process.
@@ -84,7 +84,7 @@ voidkitty-llm serve \
 ### Serve — disable hot mode
 
 ```bash
-voidkitty-llm serve --model model.gguf --no-hot
+noctua-llm serve --model model.gguf --no-hot
 # Spawns llama-cli per request — lower RAM, higher latency.
 ```
 
@@ -111,7 +111,7 @@ Auto-detected from the model filename:
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://localhost:8080/v1", api_key="voidkitty")
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="noctua-llm")
 for chunk in client.chat.completions.create(
     model="Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
     messages=[{"role": "user", "content": "Hello!"}],

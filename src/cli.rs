@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "voidkitty-llm", version = "0.9.0",
+#[command(name = "noctua-llm", version = "0.9.0",
           about = "A lightweight local LLM runtime manager built on top of llama.cpp")]
 pub struct Cli {
     #[command(subcommand)]

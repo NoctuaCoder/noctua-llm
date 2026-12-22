@@ -20,7 +20,7 @@ impl Default for Config {
 pub fn config_path() -> PathBuf {
     config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("voidkitty")
+        .join("noctua-llm")
         .join("config.toml")
 }
 

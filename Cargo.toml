@@ -1,5 +1,5 @@
 [package]
-name = "voidkitty-llm"
+name = "noctua-llm"
 version = "0.9.0"
 edition = "2021"
 description = "A lightweight local LLM runtime manager built on top of llama.cpp"

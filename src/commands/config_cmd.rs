@@ -31,7 +31,7 @@ pub fn run(llama_path: Option<&str>, models_dir: Option<&str>, show: bool) {
 
     if show || !changed {
         let path = config_path();
-        println!("{}", "\n  voidkitty-llm — configuration".cyan().bold());
+        println!("{}", "\n  noctua-llm — configuration".cyan().bold());
         println!("{}", "  ──────────────────────────────".dimmed());
         println!(
             "  {} {}",

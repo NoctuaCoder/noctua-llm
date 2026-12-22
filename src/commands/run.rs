@@ -18,7 +18,7 @@ pub fn run(model: &str, prompt: &str, ctx_size: u32, threads: u32, gpu_layers: i
     let layers    = gpu::resolve_gpu_layers(gpu_layers);
     let backend   = gpu::detect_backend();
 
-    println!("{}", "\n  voidkitty-llm — running inference".cyan().bold());
+    println!("{}", "\n  noctua-llm — running inference".cyan().bold());
     println!("{}", "  ───────────────────────────────────".dimmed());
     println!("  {} {}", "model:  ".dimmed(), model.white().bold());
     println!("  {} {}", "gpu:    ".dimmed(), gpu::backend_label(backend).yellow());
