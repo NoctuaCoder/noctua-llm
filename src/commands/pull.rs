@@ -12,6 +12,7 @@
 //!   • Resumes interrupted downloads with HTTP Range requests
 //!   • Skips files that are already fully downloaded
 
+use crate::config;
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -20,14 +21,12 @@ use serde::Deserialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use crate::config;
 
 // ─────────────────────────────────────────────────────────────────────
 
 /// Quantisation preference order — tried left-to-right when no --quant given.
 const QUANT_PREFERENCE: &[&str] = &[
-    "Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S",
-    "Q3_K_M", "Q6_K",   "Q8_0",   "Q2_K",
+    "Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q3_K_M", "Q6_K", "Q8_0", "Q2_K",
 ];
 
 #[derive(Deserialize)]
@@ -53,7 +52,7 @@ pub fn run(model: &str, override_url: Option<&str>, quant_filter: Option<&str>) 
 
     let (url, filename) = match override_url {
         Some(u) => {
-            let fname = u.split('/').last().unwrap_or("model.gguf").to_string();
+            let fname = u.split('/').next_back().unwrap_or("model.gguf").to_string();
             (u.to_string(), fname)
         }
         None => match resolve(model, quant_filter) {
@@ -72,33 +71,37 @@ pub fn run(model: &str, override_url: Option<&str>, quant_filter: Option<&str>) 
     let dest_path = Path::new(&models_dir).join(&filename);
 
     println!("  {}  {}", "model:".dimmed(), filename.white().bold());
-    println!("  {}  {}", "dest: ".dimmed(), dest_path.display().to_string().white());
+    println!(
+        "  {}  {}",
+        "dest: ".dimmed(),
+        dest_path.display().to_string().white()
+    );
     println!("  {}  {}\n", "url:  ".dimmed(), url.dimmed());
 
     // Skip if already fully downloaded
     if dest_path.exists() {
-        match check_remote_size(&url) {
-            Ok(remote_size) => {
-                let local_size = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
-                if local_size == remote_size {
-                    println!(
-                        "  {} Already downloaded ({}).",
-                        "✔".green().bold(),
-                        human_size(local_size).cyan()
-                    );
-                    println!("  {}", format!("Run: noctua-llm run --model {}", filename).dimmed());
-                    return;
-                }
-                if local_size > 0 {
-                    println!(
-                        "  {} Resuming from {} / {}",
-                        "↺".yellow(),
-                        human_size(local_size).yellow(),
-                        human_size(remote_size).white()
-                    );
-                }
+        if let Ok(remote_size) = check_remote_size(&url) {
+            let local_size = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+            if local_size == remote_size {
+                println!(
+                    "  {} Already downloaded ({}).",
+                    "✔".green().bold(),
+                    human_size(local_size).cyan()
+                );
+                println!(
+                    "  {}",
+                    format!("Run: noctua-llm run --model {}", filename).dimmed()
+                );
+                return;
             }
-            Err(_) => {} // Can't check size; download anyway
+            if local_size > 0 {
+                println!(
+                    "  {} Resuming from {} / {}",
+                    "↺".yellow(),
+                    human_size(local_size).yellow(),
+                    human_size(remote_size).white()
+                );
+            }
         }
     }
 
@@ -147,7 +150,10 @@ fn resolve(model: &str, quant_filter: Option<&str>) -> Result<(String, String)> 
 }
 
 fn hf_resolve_url(owner: &str, repo: &str, filename: &str) -> String {
-    format!("https://huggingface.co/{}/{}/resolve/main/{}", owner, repo, filename)
+    format!(
+        "https://huggingface.co/{}/{}/resolve/main/{}",
+        owner, repo, filename
+    )
 }
 
 /// Queries the HF Hub API and picks the best matching GGUF file.
@@ -162,7 +168,9 @@ fn pick_best_gguf(owner: &str, repo: &str, quant_filter: Option<&str>) -> Result
         .json()
         .with_context(|| "Failed to parse Hugging Face API response")?;
 
-    let ggufs: Vec<&HfFile> = info.siblings.iter()
+    let ggufs: Vec<&HfFile> = info
+        .siblings
+        .iter()
         .filter(|f| f.name.ends_with(".gguf"))
         .collect();
 
@@ -175,15 +183,27 @@ fn pick_best_gguf(owner: &str, repo: &str, quant_filter: Option<&str>) -> Result
     println!("  {}", "Available GGUF files:".dimmed());
     for f in &ggufs {
         let size_str = f.size.map(human_size).unwrap_or_else(|| "?".to_string());
-        println!("    {} {}  {}", "▸".cyan(), f.name.white(), size_str.dimmed());
+        println!(
+            "    {} {}  {}",
+            "▸".cyan(),
+            f.name.white(),
+            size_str.dimmed()
+        );
     }
     println!();
 
     // If a quant filter is given, match on it
     if let Some(q) = quant_filter {
         let q_upper = q.to_uppercase();
-        if let Some(f) = ggufs.iter().find(|f| f.name.to_uppercase().contains(&q_upper)) {
-            println!("  {} Matched quant filter: {}", "✔".green(), f.name.white().bold());
+        if let Some(f) = ggufs
+            .iter()
+            .find(|f| f.name.to_uppercase().contains(&q_upper))
+        {
+            println!(
+                "  {} Matched quant filter: {}",
+                "✔".green(),
+                f.name.white().bold()
+            );
             return Ok(f.name.clone());
         }
         bail!("No GGUF matching quant '{}' found in {}/{}", q, owner, repo);
@@ -191,21 +211,22 @@ fn pick_best_gguf(owner: &str, repo: &str, quant_filter: Option<&str>) -> Result
 
     // Auto-pick by preference order
     for preferred in QUANT_PREFERENCE {
-        if let Some(f) = ggufs.iter().find(|f| f.name.to_uppercase().contains(preferred)) {
-            println!(
-                "  {} Auto-selected: {}",
-                "✔".green(),
-                f.name.white().bold()
-            );
+        if let Some(f) = ggufs
+            .iter()
+            .find(|f| f.name.to_uppercase().contains(preferred))
+        {
+            println!("  {} Auto-selected: {}", "✔".green(), f.name.white().bold());
             return Ok(f.name.clone());
         }
     }
 
     // Fallback: largest file
-    let best = ggufs.iter()
-        .max_by_key(|f| f.size.unwrap_or(0))
-        .unwrap();
-    println!("  {} Fallback (largest): {}", "▸".yellow(), best.name.white().bold());
+    let best = ggufs.iter().max_by_key(|f| f.size.unwrap_or(0)).unwrap();
+    println!(
+        "  {} Fallback (largest): {}",
+        "▸".yellow(),
+        best.name.white().bold()
+    );
     Ok(best.name.clone())
 }
 
@@ -228,12 +249,15 @@ fn download(url: &str, dest_dir: &str, filename: &str) -> Result<()> {
 
     // Build request — add Range header if resuming
     let req = if already > 0 {
-        client.get(url).header("Range", format!("bytes={}-", already))
+        client
+            .get(url)
+            .header("Range", format!("bytes={}-", already))
     } else {
         client.get(url)
     };
 
-    let mut response = req.send()
+    let mut response = req
+        .send()
         .with_context(|| format!("HTTP request failed: {}", url))?;
 
     let status = response.status();
@@ -254,7 +278,7 @@ fn download(url: &str, dest_dir: &str, filename: &str) -> Result<()> {
     pb.set_position(offset);
     pb.set_style(
         ProgressStyle::with_template(
-            "  {bar:42.cyan/238}  {bytes}/{total_bytes}  {bytes_per_sec}  ETA {eta}"
+            "  {bar:42.cyan/238}  {bytes}/{total_bytes}  {bytes_per_sec}  ETA {eta}",
         )
         .unwrap()
         .progress_chars("██░"),
@@ -262,7 +286,9 @@ fn download(url: &str, dest_dir: &str, filename: &str) -> Result<()> {
 
     // Open file: append if resuming, create/truncate otherwise
     let mut file = if resume && offset > 0 {
-        OpenOptions::new().append(true).open(&dest_path)
+        OpenOptions::new()
+            .append(true)
+            .open(&dest_path)
             .with_context(|| format!("Cannot open for append: {}", dest_path.display()))?
     } else {
         fs::File::create(&dest_path)
@@ -274,9 +300,12 @@ fn download(url: &str, dest_dir: &str, filename: &str) -> Result<()> {
 
     loop {
         use std::io::Read;
-        let n = response.read(&mut buf)
+        let n = response
+            .read(&mut buf)
             .with_context(|| "Read error during download")?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         file.write_all(&buf[..n])
             .with_context(|| "Write error during download")?;
         downloaded += n as u64;
@@ -309,8 +338,13 @@ fn human_size(bytes: u64) -> String {
     const GB: u64 = 1 << 30;
     const MB: u64 = 1 << 20;
     const KB: u64 = 1 << 10;
-    if bytes >= GB      { format!("{:.2} GB", bytes as f64 / GB as f64) }
-    else if bytes >= MB { format!("{:.1} MB", bytes as f64 / MB as f64) }
-    else if bytes >= KB { format!("{:.0} KB", bytes as f64 / KB as f64) }
-    else                { format!("{} B",  bytes) }
+    if bytes >= GB {
+        format!("{:.2} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.0} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{} B", bytes)
+    }
 }

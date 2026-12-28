@@ -10,17 +10,16 @@
 
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const READY_TIMEOUT_SECS: u64 = 120;
-const POLL_INTERVAL_MS:   u64 = 200;
+const POLL_INTERVAL_MS: u64 = 200;
 
 /// A single managed llama-server instance.
 struct ManagedServer {
-    child:   Child,
+    child: Child,
     /// HTTP base URL, e.g. "http://127.0.0.1:41234"
     pub url: String,
 }
@@ -40,19 +39,21 @@ pub struct ServerPool {
 
 impl ServerPool {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(HashMap::new())) }
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     /// Return the base URL for `model_name`, starting the server if needed.
     /// Blocks until the server is ready or the timeout expires.
     pub fn get_or_start(
         &self,
-        model_name:  &str,
-        model_path:  &PathBuf,
-        llama_bin:   &str,
-        ctx_size:    u32,
-        threads:     u32,
-        gpu_layers:  i32,
+        model_name: &str,
+        model_path: &std::path::Path,
+        llama_bin: &str,
+        ctx_size: u32,
+        threads: u32,
+        gpu_layers: i32,
     ) -> Result<String, String> {
         // Fast path: already running
         {
@@ -67,16 +68,22 @@ impl ServerPool {
 
         // Pick a free port
         let port = free_port().map_err(|e| format!("no free port: {}", e))?;
-        let url  = format!("http://127.0.0.1:{}", port);
+        let url = format!("http://127.0.0.1:{}", port);
 
         let child = Command::new(&server_bin)
             .args([
-                "-m",             model_path.to_str().unwrap_or(""),
-                "--port",         &port.to_string(),
-                "--host",         "127.0.0.1",
-                "--ctx-size",     &ctx_size.to_string(),
-                "--threads",      &threads.to_string(),
-                "--n-gpu-layers", &gpu_layers.to_string(),
+                "-m",
+                model_path.to_str().unwrap_or(""),
+                "--port",
+                &port.to_string(),
+                "--host",
+                "127.0.0.1",
+                "--ctx-size",
+                &ctx_size.to_string(),
+                "--threads",
+                &threads.to_string(),
+                "--n-gpu-layers",
+                &gpu_layers.to_string(),
                 "--log-disable",
             ])
             .stdout(Stdio::null())
@@ -84,7 +91,10 @@ impl ServerPool {
             .spawn()
             .map_err(|e| format!("failed to start {}: {}", server_bin, e))?;
 
-        let srv = Arc::new(ManagedServer { child, url: url.clone() });
+        let srv = Arc::new(ManagedServer {
+            child,
+            url: url.clone(),
+        });
 
         // Store immediately so concurrent requests don't race to start a second
         {
@@ -100,12 +110,14 @@ impl ServerPool {
 
     /// Stop (kill) a specific model's server and remove it from the pool.
     /// Next request will cold-start a new process.
+    #[allow(dead_code)]
     pub fn evict(&self, model_name: &str) {
         let mut map = self.inner.lock().unwrap();
         map.remove(model_name);
     }
 
     /// List all currently running model names.
+    #[allow(dead_code)]
     pub fn running(&self) -> Vec<String> {
         let map = self.inner.lock().unwrap();
         map.keys().cloned().collect()
@@ -121,7 +133,9 @@ fn resolve_server_bin(llama_bin: &str) -> String {
     let candidate = llama_bin
         .replace("llama-cli", "llama-server")
         .replace("llama-main", "llama-server");
-    if candidate != llama_bin { return candidate; }
+    if candidate != llama_bin {
+        return candidate;
+    }
     // Fallback: look for "llama-server" on PATH
     "llama-server".to_string()
 }

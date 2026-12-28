@@ -1,7 +1,7 @@
+use crate::config;
 use colored::Colorize;
 use std::fs;
 use std::path::Path;
-use crate::config;
 
 pub fn run() {
     let cfg = config::load();
@@ -40,16 +40,28 @@ pub fn run() {
             let size = fs::metadata(&path)
                 .map(|m| format_size(m.len()))
                 .unwrap_or_else(|_| "?".to_string());
-            println!("  {} {}  {}", "▸".green(), name.white().bold(), size.dimmed());
+            println!(
+                "  {} {}  {}",
+                "▸".green(),
+                name.white().bold(),
+                size.dimmed()
+            );
             count += 1;
         }
     }
 
     if count == 0 {
         println!("  {} No .gguf models found.", "!".yellow());
-        println!("  {}", "Tip: run `noctua-llm pull owner/repo/model.gguf`".dimmed());
+        println!(
+            "  {}",
+            "Tip: run `noctua-llm pull owner/repo/model.gguf`".dimmed()
+        );
     } else {
-        println!("\n  {} model(s) found in {}\n", count.to_string().green(), models_dir.dimmed());
+        println!(
+            "\n  {} model(s) found in {}\n",
+            count.to_string().green(),
+            models_dir.dimmed()
+        );
     }
 }
 

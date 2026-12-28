@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package tarball and SHA256SUMS
+        run: |
+          mkdir -p dist
+          tar -czf dist/noctua-llm-linux-x86_64.tar.gz -C target/release noctua-llm
+          (cd dist && sha256sum noctua-llm-linux-x86_64.tar.gz > SHA256SUMS)
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/noctua-llm-linux-x86_64.tar.gz
+            dist/SHA256SUMS

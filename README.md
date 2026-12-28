@@ -4,6 +4,7 @@
 
 <br/><br/>
 
+[![CI](https://github.com/NoctuaCoder/noctua-llm/actions/workflows/ci.yml/badge.svg)](https://github.com/NoctuaCoder/noctua-llm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-511c28?style=flat-square&logo=opensourceinitiative&logoColor=f5ebdf)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2021-6b2838?style=flat-square&logo=rust&logoColor=f5ebdf)](https://www.rust-lang.org)
 [![Backend](https://img.shields.io/badge/backend-llama.cpp%20%2F%20GGUF-84374a?style=flat-square)](https://github.com/ggerganov/llama.cpp)
@@ -16,6 +17,7 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 
 ## Features
 
+- 🩺 **Doctor** — `noctua-llm doctor` (`--json`) checks `llama-cli`, `llama-server`, GPU backend, config and local GGUFs
 - 📥 **Smart pull** — `owner/repo` auto-selects the best GGUF; resumes interrupted downloads
 - 📝 **Run** one-shot inference from the terminal
 - 💬 **Chat** interactively in the terminal
@@ -24,13 +26,24 @@ A lightweight local LLM runtime manager built on top of `llama.cpp`.
 - 🖥️ **Web UI** at `http://localhost:8080/` with Markdown rendering
 - 🧠 **Multi-model** — load several GGUFs, switch per request via `"model"` field
 - ⚡ **GPU auto-detect** — reads `llama-cli --help` to confirm CUDA/Metal/Vulkan support
-- 💬 **Chat templates** — ChatML, Llama 2, Llama 3, Alpaca — auto-detected from filename
+- 💬 **Chat templates** — ChatML, Llama 2, Llama 3, Gemma 2/3, DeepSeek, Alpaca — auto-detected from filename
 - 🔥 **Hot model** (default) — managed `llama-server` pool; zero GGUF reload between requests
 - 🔀 **Proxy mode** — forward to a running `llama-server`
 - 🧵 **Per-request threads** — concurrent requests, no blocking
 - ⚙️ **Config** at `~/.config/noctua-llm/config.toml`
 
 ## Installation
+
+### Download pre-built binary (Linux x86_64)
+
+Grab the latest tarball and `SHA256SUMS` from [GitHub Releases](https://github.com/NoctuaCoder/noctua-llm/releases):
+
+```bash
+tar -xzf noctua-llm-linux-x86_64.tar.gz
+./noctua-llm doctor
+```
+
+### Build from source
 
 ```bash
 git clone https://github.com/NoctuaCoder/noctua-llm.git
@@ -42,6 +55,13 @@ cargo build --release
 **Prerequisite:** [llama.cpp](https://github.com/ggerganov/llama.cpp) installed — `llama-cli` and `llama-server` in `$PATH`.
 
 ## Usage
+
+### Environment check (`doctor`)
+
+```bash
+noctua-llm doctor
+noctua-llm doctor --json
+```
 
 ### Pull a model
 
@@ -94,9 +114,12 @@ Auto-detected from the model filename:
 
 | Filename contains | Template |
 |---|---|
-| `llama-3`, `llama3` | Llama 3 |
-| `llama-2`, `codellama` | Llama 2 |
-| `mistral`, `qwen`, `phi-3`, `hermes`, `chatml` | ChatML |
+| `llama-3`, `llama3` | Llama 3 (`<\|start_header_id\|>`) |
+| `llama-2`, `codellama` | Llama 2 (`[INST]`) |
+| `gemma` | Gemma 2/3 (`<start_of_turn>`) |
+| `deepseek` | DeepSeek (`<｜User｜>` / `<｜Assistant｜>`) |
+| `alpaca` | Alpaca |
+| `mistral`, `qwen`, `phi-3`, `phi-4`, `smollm`, `hermes`, `chatml` | ChatML (`<\|im_start\|>`) |
 | everything else | ChatML (safe default) |
 
 ### API endpoints
@@ -120,6 +143,22 @@ for chunk in client.chat.completions.create(
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
+### Use with AI agents (`smolagents`)
+
+Point any OpenAI-compatible agent framework at your local `noctua-llm` server:
+
+```python
+from smolagents import CodeAgent, OpenAIServerModel
+
+model = OpenAIServerModel(
+    model_id="Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+    api_base="http://localhost:8080/v1",
+    api_key="noctua-llm",
+)
+agent = CodeAgent(tools=[], model=model)
+agent.run("List the first 10 prime numbers.")
+```
+
 ## Project layout
 
 ```text
@@ -129,8 +168,9 @@ src/
 ├── config.rs
 ├── gpu.rs           ← honest GPU detection
 ├── server_pool.rs   ← hot model: managed llama-server pool
-├── template.rs      ← ChatML / Llama 2 / Llama 3 / Alpaca
+├── template.rs      ← ChatML / Llama 2 / Llama 3 / Gemma / DeepSeek / Alpaca
 └── commands/
+    ├── doctor.rs       ← local environment preflight (--json)
     ├── serve.rs        ← multi-model, threads, SSE, Web UI, proxy
     ├── run.rs
     ├── chat.rs

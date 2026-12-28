@@ -6,6 +6,11 @@
 //!   2. Direct spawn        — calls llama-cli per request (--no-hot flag).
 //!   3. Proxy mode          — forwards to an external llama-server (--proxy URL).
 
+use crate::commands::run::resolve_llama_bin;
+use crate::config;
+use crate::gpu;
+use crate::server_pool::ServerPool;
+use crate::template::{ChatTemplate, Message};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,89 +22,107 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use tiny_http::{Header, Method, Response, Server};
 use uuid::Uuid;
-use crate::config;
-use crate::commands::run::resolve_llama_bin;
-use crate::gpu;
-use crate::server_pool::ServerPool;
-use crate::template::{ChatTemplate, Message};
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct CompletionReq {
-    prompt:                        String,
-    #[serde(default = "d512")] max_tokens: u32,
-    #[serde(default)]          stream:     bool,
-    #[serde(default)]          stop:       Option<Vec<String>>,
-    model:                         Option<String>,
+    prompt: String,
+    #[serde(default = "d512")]
+    max_tokens: u32,
+    #[serde(default)]
+    stream: bool,
+    #[serde(default)]
+    stop: Option<Vec<String>>,
+    model: Option<String>,
 }
 #[derive(Deserialize)]
 struct ChatReq {
-    messages:                      Vec<ChatMsg>,
-    #[serde(default = "d512")] max_tokens: u32,
-    #[serde(default)]          stream:     bool,
-    model:                         Option<String>,
+    messages: Vec<ChatMsg>,
+    #[serde(default = "d512")]
+    max_tokens: u32,
+    #[serde(default)]
+    stream: bool,
+    model: Option<String>,
 }
 #[derive(Deserialize, Serialize, Clone)]
-struct ChatMsg { role: String, content: String }
-fn d512() -> u32 { 512 }
+struct ChatMsg {
+    role: String,
+    content: String,
+}
+fn d512() -> u32 {
+    512
+}
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct ModelEntry {
-    name:       String,
+    name: String,
     model_path: std::path::PathBuf,
-    template:   ChatTemplate,
+    template: ChatTemplate,
 }
 
 struct AppState {
-    models:        HashMap<String, ModelEntry>,
+    models: HashMap<String, ModelEntry>,
     default_model: String,
-    llama_bin:     String,
-    ctx_size:      u32,
-    threads:       u32,
-    gpu_layers:    i32,
+    llama_bin: String,
+    ctx_size: u32,
+    threads: u32,
+    gpu_layers: i32,
     /// Hot mode: keeps llama-server alive between requests
-    pool:          Option<ServerPool>,
+    pool: Option<ServerPool>,
     /// External proxy URL (skips pool and direct spawn)
-    proxy_url:     Option<String>,
+    proxy_url: Option<String>,
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
-    models:    &[String],
-    host:      &str,
-    port:      u16,
-    ctx_size:  u32,
-    threads:   u32,
+    models: &[String],
+    host: &str,
+    port: u16,
+    ctx_size: u32,
+    threads: u32,
     gpu_layers: i32,
-    proxy:     Option<String>,
-    hot:       bool,
+    proxy: Option<String>,
+    hot: bool,
 ) {
-    let cfg        = config::load();
-    let models_dir = cfg.models_dir.clone().unwrap_or_else(|| "models".to_string());
-    let llama_bin  = resolve_llama_bin(&cfg.llama_path);
-    let layers     = gpu::resolve_gpu_layers(gpu_layers, &llama_bin);
-    let backend    = gpu::detect_backend(&llama_bin);
+    let cfg = config::load();
+    let models_dir = cfg
+        .models_dir
+        .clone()
+        .unwrap_or_else(|| "models".to_string());
+    let llama_bin = resolve_llama_bin(&cfg.llama_path);
+    let layers = gpu::resolve_gpu_layers(gpu_layers, &llama_bin);
+    let backend = gpu::detect_backend(&llama_bin);
 
     let mut model_map: HashMap<String, ModelEntry> = HashMap::new();
     for m in models {
         let path = Path::new(&models_dir).join(m);
         if !path.exists() {
-            eprintln!("  {} Model not found: {}",
-                "error:".red().bold(), path.display().to_string().yellow());
+            eprintln!(
+                "  {} Model not found: {}",
+                "error:".red().bold(),
+                path.display().to_string().yellow()
+            );
             std::process::exit(1);
         }
-        model_map.insert(m.clone(), ModelEntry {
-            name:       m.clone(),
-            model_path: path,
-            template:   ChatTemplate::detect(m),
-        });
+        model_map.insert(
+            m.clone(),
+            ModelEntry {
+                name: m.clone(),
+                model_path: path,
+                template: ChatTemplate::detect(m),
+            },
+        );
     }
     if model_map.is_empty() {
-        eprintln!("  {} Provide at least one --model <file.gguf>", "error:".red().bold());
+        eprintln!(
+            "  {} Provide at least one --model <file.gguf>",
+            "error:".red().bold()
+        );
         std::process::exit(1);
     }
 
@@ -111,25 +134,38 @@ pub fn run(
     });
 
     // Pool is active when --no-hot is NOT set and --proxy is NOT set
-    let pool = if hot && proxy.is_none() { Some(ServerPool::new()) } else { None };
+    let pool = if hot && proxy.is_none() {
+        Some(ServerPool::new())
+    } else {
+        None
+    };
     let mode = match (&proxy, &pool) {
-        (Some(u), _)  => format!("proxy → {}", u),
-        (_, Some(_))  => "hot (llama-server per model)".to_string(),
-        _             => "direct spawn (llama-cli per request)".to_string(),
+        (Some(u), _) => format!("proxy → {}", u),
+        (_, Some(_)) => "hot (llama-server per model)".to_string(),
+        _ => "direct spawn (llama-cli per request)".to_string(),
     };
 
     let state = Arc::new(RwLock::new(AppState {
-        models: model_map, default_model,
-        llama_bin, ctx_size, threads,
+        models: model_map,
+        default_model,
+        llama_bin,
+        ctx_size,
+        threads,
         gpu_layers: layers,
         pool,
         proxy_url: proxy.clone(),
     }));
 
-    print_banner(models, &addr, gpu::backend_label(backend), layers,
-                 proxy.as_deref(), &mode);
+    print_banner(
+        models,
+        &addr,
+        gpu::backend_label(backend),
+        layers,
+        proxy.as_deref(),
+        &mode,
+    );
 
-    for mut request in server.incoming_requests() {
+    for request in server.incoming_requests() {
         let state = Arc::clone(&state);
         thread::spawn(move || handle(request, state));
     }
@@ -139,31 +175,39 @@ pub fn run(
 
 fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
     let method = request.method().clone();
-    let url    = request.url().split('?').next().unwrap_or("").to_string();
+    let url = request.url().split('?').next().unwrap_or("").to_string();
 
     let body = if method == Method::Post {
         let mut s = String::new();
         let _ = request.as_reader().read_to_string(&mut s);
         s
-    } else { String::new() };
+    } else {
+        String::new()
+    };
 
     match (method, url.as_str()) {
         (Method::Get, "/") | (Method::Get, "/ui") => {
             let st = state.read().unwrap();
-            let opts: String = st.models.keys()
+            let opts: String = st
+                .models
+                .keys()
                 .map(|k| format!("<option value=\"{}\">{}</option>", k, k))
-                .collect::<Vec<_>>().join("\n");
+                .collect::<Vec<_>>()
+                .join("\n");
             let default = st.default_model.clone();
             drop(st);
             respond_html(request, 200, &web_ui_html(&opts, &default));
         }
 
-        (Method::Get, "/health") =>
-            respond_json(request, 200, &json!({ "status": "ok", "version": "0.8.0" })),
+        (Method::Get, "/health") => {
+            respond_json(request, 200, &json!({ "status": "ok", "version": "0.8.0" }))
+        }
 
         (Method::Get, "/v1/models") => {
             let st = state.read().unwrap();
-            let data: Vec<Value> = st.models.keys()
+            let data: Vec<Value> = st
+                .models
+                .keys()
                 .map(|k| json!({ "id": k, "object": "model", "owned_by": "noctua-llm" }))
                 .collect();
             drop(st);
@@ -177,38 +221,55 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
                 Ok(req) => {
                     let st = state.read().unwrap();
                     match resolve_model(&st, req.model.as_deref()) {
-                        None => respond_json(request, 404,
-                            &json!({ "error": "model not loaded" })),
+                        None => respond_json(request, 404, &json!({ "error": "model not loaded" })),
                         Some(entry) => {
                             if let Some(proxy) = &st.proxy_url {
                                 proxy_request(request, proxy, &body, false, req.stream);
                             } else if let Some(pool) = &st.pool {
                                 // Hot path: proxy through managed llama-server
-                                let pool     = pool.clone();
-                                let name     = entry.name.clone();
-                                let mpath    = entry.model_path.clone();
-                                let lbin     = st.llama_bin.clone();
-                                let ctx      = st.ctx_size;
-                                let thr      = st.threads;
-                                let gpu      = st.gpu_layers;
-                                let stream   = req.stream;
+                                let pool = pool.clone();
+                                let name = entry.name.clone();
+                                let mpath = entry.model_path.clone();
+                                let lbin = st.llama_bin.clone();
+                                let ctx = st.ctx_size;
+                                let thr = st.threads;
+                                let gpu = st.gpu_layers;
+                                let stream = req.stream;
                                 drop(st);
                                 match pool.get_or_start(&name, &mpath, &lbin, ctx, thr, gpu) {
-                                    Err(e) => respond_json(request, 503,
-                                        &json!({ "error": e })),
-                                    Ok(base_url) =>
-                                        proxy_request(request, &base_url, &body, false, stream),
+                                    Err(e) => respond_json(request, 503, &json!({ "error": e })),
+                                    Ok(base_url) => {
+                                        proxy_request(request, &base_url, &body, false, stream)
+                                    }
                                 }
                             } else if req.stream {
-                                stream_sse(request, entry, &req.prompt, req.max_tokens,
-                                    req.stop.as_deref(), false, &st);
+                                stream_sse(
+                                    request,
+                                    entry,
+                                    &req.prompt,
+                                    req.max_tokens,
+                                    req.stop.as_deref(),
+                                    false,
+                                    &st,
+                                );
                             } else {
-                                match infer_buffered(entry, &req.prompt, req.max_tokens,
-                                    req.stop.as_deref(), &st) {
-                                    Ok(out) => respond_json(request, 200,
-                                        &completion_resp(&entry.name, &out)),
-                                    Err(e)  => respond_json(request, 500,
-                                        &json!({ "error": e.to_string() })),
+                                match infer_buffered(
+                                    entry,
+                                    &req.prompt,
+                                    req.max_tokens,
+                                    req.stop.as_deref(),
+                                    &st,
+                                ) {
+                                    Ok(out) => respond_json(
+                                        request,
+                                        200,
+                                        &completion_resp(&entry.name, &out),
+                                    ),
+                                    Err(e) => respond_json(
+                                        request,
+                                        500,
+                                        &json!({ "error": e.to_string() }),
+                                    ),
                                 }
                             }
                         }
@@ -224,43 +285,56 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
                 Ok(req) => {
                     let st = state.read().unwrap();
                     match resolve_model(&st, req.model.as_deref()) {
-                        None => respond_json(request, 404,
-                            &json!({ "error": "model not loaded" })),
+                        None => respond_json(request, 404, &json!({ "error": "model not loaded" })),
                         Some(entry) => {
-                            let msgs: Vec<Message> = req.messages.iter()
-                                .map(|m| Message { role: m.role.clone(),
-                                                   content: m.content.clone() })
+                            let msgs: Vec<Message> = req
+                                .messages
+                                .iter()
+                                .map(|m| Message {
+                                    role: m.role.clone(),
+                                    content: m.content.clone(),
+                                })
                                 .collect();
                             let prompt = entry.template.format(&msgs);
                             if let Some(proxy) = &st.proxy_url {
                                 proxy_request(request, proxy, &body, true, req.stream);
                             } else if let Some(pool) = &st.pool {
                                 // Hot path
-                                let pool   = pool.clone();
-                                let name   = entry.name.clone();
-                                let mpath  = entry.model_path.clone();
-                                let lbin   = st.llama_bin.clone();
-                                let ctx    = st.ctx_size;
-                                let thr    = st.threads;
-                                let gpu    = st.gpu_layers;
+                                let pool = pool.clone();
+                                let name = entry.name.clone();
+                                let mpath = entry.model_path.clone();
+                                let lbin = st.llama_bin.clone();
+                                let ctx = st.ctx_size;
+                                let thr = st.threads;
+                                let gpu = st.gpu_layers;
                                 let stream = req.stream;
                                 drop(st);
                                 match pool.get_or_start(&name, &mpath, &lbin, ctx, thr, gpu) {
-                                    Err(e) => respond_json(request, 503,
-                                        &json!({ "error": e })),
-                                    Ok(base_url) =>
-                                        proxy_request(request, &base_url, &body, true, stream),
+                                    Err(e) => respond_json(request, 503, &json!({ "error": e })),
+                                    Ok(base_url) => {
+                                        proxy_request(request, &base_url, &body, true, stream)
+                                    }
                                 }
                             } else if req.stream {
-                                stream_sse(request, entry, &prompt, req.max_tokens,
-                                    None, true, &st);
+                                stream_sse(
+                                    request,
+                                    entry,
+                                    &prompt,
+                                    req.max_tokens,
+                                    None,
+                                    true,
+                                    &st,
+                                );
                             } else {
-                                match infer_buffered(entry, &prompt, req.max_tokens,
-                                    None, &st) {
-                                    Ok(out) => respond_json(request, 200,
-                                        &chat_resp(&entry.name, &out)),
-                                    Err(e)  => respond_json(request, 500,
-                                        &json!({ "error": e.to_string() })),
+                                match infer_buffered(entry, &prompt, req.max_tokens, None, &st) {
+                                    Ok(out) => {
+                                        respond_json(request, 200, &chat_resp(&entry.name, &out))
+                                    }
+                                    Err(e) => respond_json(
+                                        request,
+                                        500,
+                                        &json!({ "error": e.to_string() }),
+                                    ),
                                 }
                             }
                         }
@@ -276,13 +350,17 @@ fn handle(mut request: tiny_http::Request, state: Arc<RwLock<AppState>>) {
 // ── Proxy ─────────────────────────────────────────────────────────────────────
 
 fn proxy_request(
-    mut request: tiny_http::Request,
-    proxy_base:  &str,
-    body:        &str,
-    is_chat:     bool,
-    stream:      bool,
+    request: tiny_http::Request,
+    proxy_base: &str,
+    body: &str,
+    is_chat: bool,
+    stream: bool,
 ) {
-    let endpoint = if is_chat { "/v1/chat/completions" } else { "/v1/completions" };
+    let endpoint = if is_chat {
+        "/v1/chat/completions"
+    } else {
+        "/v1/completions"
+    };
     let url = format!("{}{}", proxy_base.trim_end_matches('/'), endpoint);
 
     let client = reqwest::blocking::Client::builder()
@@ -297,8 +375,11 @@ fn proxy_request(
         .send();
 
     match res {
-        Err(e) => respond_json(request, 502,
-            &json!({ "error": format!("proxy error: {}", e) })),
+        Err(e) => respond_json(
+            request,
+            502,
+            &json!({ "error": format!("proxy error: {}", e) }),
+        ),
         Ok(mut upstream) => {
             let status = upstream.status().as_u16();
             if stream {
@@ -309,12 +390,21 @@ fn proxy_request(
                     loop {
                         match upstream.read(&mut buf) {
                             Ok(0) | Err(_) => break,
-                            Ok(n) => { if pipe_w.write_all(&buf[..n]).is_err() { break; } }
+                            Ok(n) => {
+                                if pipe_w.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                 });
                 let _ = request.respond(Response::new(
-                    tiny_http::StatusCode(status), sse_headers(), pipe_r, None, None));
+                    tiny_http::StatusCode(status),
+                    sse_headers(),
+                    pipe_r,
+                    None,
+                    None,
+                ));
             } else {
                 let body_str = upstream.text().unwrap_or_default();
                 let val: Value = serde_json::from_str(&body_str)
@@ -328,34 +418,43 @@ fn proxy_request(
 // ── Direct spawn SSE (--no-hot fallback) ──────────────────────────────────────
 
 fn stream_sse(
-    request:    tiny_http::Request,
-    entry:      &ModelEntry,
-    prompt:     &str,
+    request: tiny_http::Request,
+    entry: &ModelEntry,
+    prompt: &str,
     max_tokens: u32,
-    stop:       Option<&[String]>,
-    is_chat:    bool,
-    st:         &AppState,
+    stop: Option<&[String]>,
+    is_chat: bool,
+    st: &AppState,
 ) {
-    let id         = format!("cmpl-{}", Uuid::new_v4());
+    let id = format!("cmpl-{}", Uuid::new_v4());
     let model_name = entry.name.clone();
     let model_path = entry.model_path.to_str().unwrap_or("").to_string();
     let prompt_own = prompt.to_string();
-    let llama_bin  = st.llama_bin.clone();
-    let ctx_size   = st.ctx_size;
-    let threads    = st.threads;
+    let llama_bin = st.llama_bin.clone();
+    let ctx_size = st.ctx_size;
+    let threads = st.threads;
     let gpu_layers = st.gpu_layers;
 
     let mut args: Vec<String> = vec![
-        "-m".into(),             model_path.clone(),
-        "-p".into(),             prompt_own.clone(),
-        "--ctx-size".into(),    ctx_size.to_string(),
-        "--threads".into(),     threads.to_string(),
-        "-n".into(),            max_tokens.to_string(),
-        "--n-gpu-layers".into(), gpu_layers.to_string(),
+        "-m".into(),
+        model_path.clone(),
+        "-p".into(),
+        prompt_own.clone(),
+        "--ctx-size".into(),
+        ctx_size.to_string(),
+        "--threads".into(),
+        threads.to_string(),
+        "-n".into(),
+        max_tokens.to_string(),
+        "--n-gpu-layers".into(),
+        gpu_layers.to_string(),
         "--log-disable".into(),
     ];
     if let Some(stops) = stop {
-        for s in stops { args.push("--reverse-prompt".into()); args.push(s.clone()); }
+        for s in stops {
+            args.push("--reverse-prompt".into());
+            args.push(s.clone());
+        }
     }
 
     let child = Command::new(&llama_bin)
@@ -366,7 +465,10 @@ fn stream_sse(
 
     let mut child = match child {
         Ok(c) => c,
-        Err(e) => { respond_json(request, 500, &json!({ "error": e.to_string() })); return; }
+        Err(e) => {
+            respond_json(request, 500, &json!({ "error": e.to_string() }));
+            return;
+        }
     };
 
     let stdout = child.stdout.take().expect("no stdout");
@@ -375,9 +477,9 @@ fn stream_sse(
 
     thread::spawn(move || {
         use std::io::Read;
-        let mut reader      = std::io::BufReader::new(stdout);
+        let mut reader = std::io::BufReader::new(stdout);
         let mut acc_buf: Vec<u8> = Vec::new();
-        let mut echoed      = 0usize;
+        let mut echoed = 0usize;
         let mut first_chunk = true;
 
         loop {
@@ -388,12 +490,20 @@ fn stream_sse(
             }
             acc_buf.push(b[0]);
             let s = match std::str::from_utf8(&acc_buf) {
-                Ok(s)  => s.to_string(),
-                Err(_) => { if acc_buf.len() >= 4 { acc_buf.clear(); } continue; }
+                Ok(s) => s.to_string(),
+                Err(_) => {
+                    if acc_buf.len() >= 4 {
+                        acc_buf.clear();
+                    }
+                    continue;
+                }
             };
             acc_buf.clear();
 
-            if echoed < prompt_len { echoed += s.chars().count(); continue; }
+            if echoed < prompt_len {
+                echoed += s.chars().count();
+                continue;
+            }
 
             let chunk = if is_chat {
                 let delta = if first_chunk {
@@ -414,7 +524,9 @@ fn stream_sse(
             first_chunk = false;
 
             let event = format!("data: {}\n\n", chunk);
-            if pipe_w.write_all(event.as_bytes()).is_err() { break; }
+            if pipe_w.write_all(event.as_bytes()).is_err() {
+                break;
+            }
         }
 
         let done_chunk = if is_chat {
@@ -434,34 +546,60 @@ fn stream_sse(
     });
 
     let _ = request.respond(Response::new(
-        tiny_http::StatusCode(200), sse_headers(), pipe_r, None, None));
+        tiny_http::StatusCode(200),
+        sse_headers(),
+        pipe_r,
+        None,
+        None,
+    ));
 }
 
 // ── Buffered inference (--no-hot) ─────────────────────────────────────────────
 
 fn infer_buffered(
-    entry: &ModelEntry, prompt: &str, max_tokens: u32,
-    stop: Option<&[String]>, st: &AppState,
+    entry: &ModelEntry,
+    prompt: &str,
+    max_tokens: u32,
+    stop: Option<&[String]>,
+    st: &AppState,
 ) -> anyhow::Result<String> {
-    let ctx   = st.ctx_size.to_string();
-    let thr   = st.threads.to_string();
-    let n     = max_tokens.to_string();
-    let gpu   = st.gpu_layers.to_string();
+    let ctx = st.ctx_size.to_string();
+    let thr = st.threads.to_string();
+    let n = max_tokens.to_string();
+    let gpu = st.gpu_layers.to_string();
     let mpath = entry.model_path.to_str().unwrap_or("").to_string();
     let mut args = vec![
-        "-m", &mpath, "-p", prompt,
-        "--ctx-size", &ctx, "--threads", &thr,
-        "-n", &n, "--n-gpu-layers", &gpu, "--log-disable",
+        "-m",
+        &mpath,
+        "-p",
+        prompt,
+        "--ctx-size",
+        &ctx,
+        "--threads",
+        &thr,
+        "-n",
+        &n,
+        "--n-gpu-layers",
+        &gpu,
+        "--log-disable",
     ];
     let stops_owned: Vec<String>;
     if let Some(s) = stop {
         stops_owned = s.to_vec();
-        for s in &stops_owned { args.push("--reverse-prompt"); args.push(s); }
+        for s in &stops_owned {
+            args.push("--reverse-prompt");
+            args.push(s);
+        }
     }
-    let out = Command::new(&st.llama_bin).args(&args)
-        .stdout(Stdio::piped()).stderr(Stdio::null()).output()
+    let out = Command::new(&st.llama_bin)
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
         .map_err(|e| anyhow::anyhow!("llama-cli: {}", e))?;
-    if !out.status.success() { anyhow::bail!("exit {:?}", out.status.code()); }
+    if !out.status.success() {
+        anyhow::bail!("exit {:?}", out.status.code());
+    }
     let t = String::from_utf8_lossy(&out.stdout);
     Ok(t.strip_prefix(prompt).unwrap_or(&t).trim().to_string())
 }
@@ -471,31 +609,32 @@ fn infer_buffered(
 fn resolve_model<'a>(st: &'a AppState, requested: Option<&str>) -> Option<&'a ModelEntry> {
     match requested {
         Some(n) => st.models.get(n),
-        None    => st.models.get(&st.default_model),
+        None => st.models.get(&st.default_model),
     }
 }
 
 fn sse_headers() -> Vec<Header> {
     vec![
-        Header::from_bytes(b"Content-Type",  b"text/event-stream").unwrap(),
+        Header::from_bytes(b"Content-Type", b"text/event-stream").unwrap(),
         Header::from_bytes(b"Cache-Control", b"no-cache").unwrap(),
-        Header::from_bytes(b"Connection",    b"keep-alive").unwrap(),
+        Header::from_bytes(b"Connection", b"keep-alive").unwrap(),
         Header::from_bytes(b"Access-Control-Allow-Origin", b"*").unwrap(),
     ]
 }
-fn respond_json(mut r: tiny_http::Request, code: u32, body: &Value) {
+fn respond_json(r: tiny_http::Request, code: u32, body: &Value) {
     let _ = r.respond(
         Response::from_string(body.to_string())
             .with_status_code(code)
             .with_header(Header::from_bytes(b"Content-Type", b"application/json").unwrap())
-            .with_header(Header::from_bytes(b"Access-Control-Allow-Origin", b"*").unwrap()));
+            .with_header(Header::from_bytes(b"Access-Control-Allow-Origin", b"*").unwrap()),
+    );
 }
-fn respond_html(mut r: tiny_http::Request, code: u32, html: &str) {
+fn respond_html(r: tiny_http::Request, code: u32, html: &str) {
     let _ = r.respond(
         Response::from_string(html.to_string())
             .with_status_code(code)
-            .with_header(
-                Header::from_bytes(b"Content-Type", b"text/html; charset=utf-8").unwrap()));
+            .with_header(Header::from_bytes(b"Content-Type", b"text/html; charset=utf-8").unwrap()),
+    );
 }
 fn completion_resp(model: &str, text: &str) -> Value {
     json!({ "id": format!("cmpl-{}", Uuid::new_v4()), "object": "text_completion",
@@ -510,30 +649,58 @@ fn chat_resp(model: &str, content: &str) -> Value {
 }
 
 fn print_banner(
-    models: &[String], addr: &str, backend: &str,
-    layers: i32, proxy: Option<&str>, mode: &str,
+    models: &[String],
+    addr: &str,
+    backend: &str,
+    layers: i32,
+    proxy: Option<&str>,
+    mode: &str,
 ) {
     println!("{}", "\n  noctua-llm — API server".cyan().bold());
     println!("{}", "  ─────────────────────────────────────".dimmed());
-    for m in models { println!("  {}  {}", "model:   ".dimmed(), m.white().bold()); }
+    for m in models {
+        println!("  {}  {}", "model:   ".dimmed(), m.white().bold());
+    }
     if proxy.is_none() {
-        println!("  {}  {}  ({} layers)", "gpu:     ".dimmed(), backend.yellow(), layers);
+        println!(
+            "  {}  {}  ({} layers)",
+            "gpu:     ".dimmed(),
+            backend.yellow(),
+            layers
+        );
     }
     println!("  {}  {}", "mode:    ".dimmed(), mode.cyan());
-    println!("  {}  http://{}\n", "addr:    ".dimmed(), addr.white().bold());
+    println!(
+        "  {}  http://{}\n",
+        "addr:    ".dimmed(),
+        addr.white().bold()
+    );
     println!("  {}", "Endpoints:".dimmed());
-    println!("  {}  GET  /                  Web UI",                " ▸".green());
-    println!("  {}  GET  /health",                                   " ▸".green());
-    println!("  {}  GET  /v1/models",                                " ▸".green());
-    println!("  {}  POST /v1/completions     {}",  " ▸".green(),   "[stream]".cyan());
-    println!("  {}  POST /v1/chat/completions {}", " ▸".green(),   "[stream]".cyan());
-    println!("\n  {} Press {} to stop.\n", "tip:".dimmed(), "Ctrl+C".yellow());
+    println!("  {}  GET  /                  Web UI", " ▸".green());
+    println!("  {}  GET  /health", " ▸".green());
+    println!("  {}  GET  /v1/models", " ▸".green());
+    println!(
+        "  {}  POST /v1/completions     {}",
+        " ▸".green(),
+        "[stream]".cyan()
+    );
+    println!(
+        "  {}  POST /v1/chat/completions {}",
+        " ▸".green(),
+        "[stream]".cyan()
+    );
+    println!(
+        "\n  {} Press {} to stop.\n",
+        "tip:".dimmed(),
+        "Ctrl+C".yellow()
+    );
 }
 
 // ── Embedded Web UI ───────────────────────────────────────────────────────────
 
 fn web_ui_html(model_options: &str, default_model: &str) -> String {
-    format!(r#"<!DOCTYPE html>
+    format!(
+        r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -676,7 +843,7 @@ function renderMd(raw) {{
       continue;
     }}
     if (inCode) {{ codeBuf += line + '\n'; continue; }}
-    const hm = line.match(/^(#{1,3}) (.+)$/);
+    const hm = line.match(/^(#{{1,3}}) (.+)$/);
     if (hm) {{ flushList(); html += `<h${{hm[1].length}}>${{inline(hm[2])}}</h${{hm[1].length}}>`; continue; }}
     if (/^(-{{3,}}|\*{{3,}})$/.test(line.trim())) {{ flushList(); html += '<hr>'; continue; }}
     if (/^> /.test(line)) {{ flushList(); html += `<blockquote>${{inline(line.slice(2))}}</blockquote>`; continue; }}
@@ -790,5 +957,8 @@ async function send() {{
 modelSelect.value = '{default_model}';
 </script>
 </body></html>
-"#, model_options=model_options, default_model=default_model)
+"##,
+        model_options = model_options,
+        default_model = default_model
+    )
 }

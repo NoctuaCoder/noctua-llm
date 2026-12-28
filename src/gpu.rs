@@ -5,7 +5,13 @@
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpuBackend { Cuda, Metal, Vulkan, None }
+#[allow(dead_code)]
+pub enum GpuBackend {
+    Cuda,
+    Metal,
+    Vulkan,
+    None,
+}
 
 /// Detect which GPU backend the *running* llama-cli supports.
 /// Falls back to None if uncertain.
@@ -35,19 +41,21 @@ pub fn detect_backend(llama_bin: &str) -> GpuBackend {
 /// Resolve --n-gpu-layers value.
 /// -1 = auto (full offload if GPU found), >=0 = honour as-is.
 pub fn resolve_gpu_layers(requested: i32, llama_bin: &str) -> i32 {
-    if requested >= 0 { return requested; }
+    if requested >= 0 {
+        return requested;
+    }
     match detect_backend(llama_bin) {
         GpuBackend::None => 0,
-        _                => 999,
+        _ => 999,
     }
 }
 
 pub fn backend_label(b: GpuBackend) -> &'static str {
     match b {
-        GpuBackend::Cuda   => "CUDA (NVIDIA)",
-        GpuBackend::Metal  => "Metal (Apple)",
+        GpuBackend::Cuda => "CUDA (NVIDIA)",
+        GpuBackend::Metal => "Metal (Apple)",
         GpuBackend::Vulkan => "Vulkan",
-        GpuBackend::None   => "CPU only",
+        GpuBackend::None => "CPU only",
     }
 }
 
@@ -70,6 +78,9 @@ fn run_help(bin: &str) -> String {
 
 fn has_nvidia_smi() -> bool {
     Command::new("nvidia-smi")
-        .stdout(Stdio::null()).stderr(Stdio::null())
-        .status().map(|s| s.success()).unwrap_or(false)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }

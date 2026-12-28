@@ -1,5 +1,5 @@
-use colored::Colorize;
 use crate::config::{self, config_path};
+use colored::Colorize;
 
 pub fn run(llama_path: Option<&str>, models_dir: Option<&str>, show: bool) {
     let mut cfg = config::load();
@@ -50,11 +50,7 @@ pub fn run(llama_path: Option<&str>, models_dir: Option<&str>, show: bool) {
         println!(
             "  {} {}\n",
             "models_dir: ".dimmed(),
-            cfg.models_dir
-                .as_deref()
-                .unwrap_or("models")
-                .white()
-                .bold()
+            cfg.models_dir.as_deref().unwrap_or("models").white().bold()
         );
     }
 }
